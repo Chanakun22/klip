@@ -1,0 +1,44 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Build and publish Windows NSIS installer
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: "Klip v__VERSION__"
+          releaseBody: "ติดตั้งได้ทันทีด้วย `Klip___VERSION___x64-setup.exe` (ไม่ต้องใช้สิทธิ์ Administrator และรองรับการติดตั้ง WebView2 อัตโนมัติ)\n\nดูรายละเอียดทั้งหมดใน [CHANGELOG.md](https://github.com/Chanakun22/klip/blob/main/CHANGELOG.md)"
+          releaseDraft: false
+          prerelease: false

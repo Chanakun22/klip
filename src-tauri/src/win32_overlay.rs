@@ -1,0 +1,650 @@
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use parking_lot::Mutex;
+use windows::core::w;
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::PtInRect;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT, VK_ESCAPE,
+};
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, DispatchMessageW, EnumChildWindows, GetAncestor, GetClassNameW, GetClientRect,
+    GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, PostThreadMessageW, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowPos, SetWindowTextW, SetWindowsHookExW, ShowWindow, SystemParametersInfoW,
+    TranslateMessage, UnhookWindowsHookEx, WindowFromPoint, EVENT_SYSTEM_FOREGROUND, GA_ROOT,
+    GUITHREADINFO, GWL_EXSTYLE, GWL_STYLE, HHOOK, HWND_TOPMOST, MA_NOACTIVATE, MSG, MSLLHOOKSTRUCT,
+    SPI_GETWHEELSCROLLLINES, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE,
+    WM_HOTKEY, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEWHEEL,
+    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCPAINT, WM_RBUTTONDOWN, WM_USER, WS_BORDER, WS_CAPTION,
+    WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+};
+
+use crate::win32_hotkey;
+
+const SUBCLASS_ID: usize = 0x4B4C_0001;
+const WM_DISMISS_OVERLAY: u32 = WM_USER + 202;
+const WM_SET_ESC_HOTKEY: u32 = WM_USER + 203;
+const WM_FORWARD_WHEEL: u32 = WM_USER + 204;
+const WM_SET_MOUSE_HOOK: u32 = WM_USER + 205;
+const ESCAPE_HOTKEY_ID: i32 = 0x4B4E;
+
+static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
+static LAST_TARGET_HWND: AtomicIsize = AtomicIsize::new(0);
+static OVERLAY_VISIBLE: AtomicBool = AtomicBool::new(false);
+static ACTIVE_MODE: AtomicBool = AtomicBool::new(false);
+static DRAGGING: AtomicBool = AtomicBool::new(false);
+static SHOWN_AT_MS: AtomicU64 = AtomicU64::new(0);
+static DISMISS_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+
+static SUBCLASSED_HWNDS: OnceLock<Mutex<HashSet<isize>>> = OnceLock::new();
+type DismissCallback = Arc<dyn Fn(&'static str) + Send + Sync>;
+type WheelCallback = Arc<dyn Fn(f64, f64) + Send + Sync>;
+static DISMISS_CB: Mutex<Option<DismissCallback>> = Mutex::new(None);
+static WHEEL_CB: Mutex<Option<WheelCallback>> = Mutex::new(None);
+
+/// Registers the callback invoked when hover-to-scroll intercepts a wheel event over Klip
+/// in Stage-1 non-activating mode (`WS_EX_NOACTIVATE`).
+pub fn set_wheel_callback(on_wheel: WheelCallback) {
+    *WHEEL_CB.lock() = Some(on_wheel);
+}
+
+/// Extracts the signed 16-bit wheel delta from the high word of `MSLLHOOKSTRUCT.mouseData`.
+pub fn extract_wheel_delta(mouse_data: u32) -> i16 {
+    ((mouse_data >> 16) as u16) as i16
+}
+
+/// Converts a signed Win32 `WM_MOUSEWHEEL` / `WM_MOUSEHWHEEL` delta (`WHEEL_DELTA = 120`)
+/// into CSS scroll pixels respecting Windows `SPI_GETWHEELSCROLLLINES`.
+pub fn wheel_delta_to_pixels(raw_delta: i16, scroll_lines: u32, horizontal: bool) -> f64 {
+    let lines = scroll_lines.clamp(1, 20) as f64;
+    let step_px = (raw_delta as f64 / 120.0) * lines * 28.0;
+    if horizontal {
+        step_px
+    } else {
+        -step_px
+    }
+}
+
+fn system_wheel_scroll_lines() -> u32 {
+    unsafe {
+        let mut lines: u32 = 3;
+        let ok = SystemParametersInfoW(
+            SPI_GETWHEELSCROLLLINES,
+            0,
+            Some((&mut lines as *mut u32).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok();
+        if ok && lines > 0 && lines < 100 {
+            lines
+        } else {
+            3
+        }
+    }
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn subclass_set() -> &'static Mutex<HashSet<isize>> {
+    SUBCLASSED_HWNDS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+pub fn is_visible() -> bool {
+    OVERLAY_VISIBLE.load(Ordering::SeqCst)
+}
+
+pub fn is_active_mode() -> bool {
+    ACTIVE_MODE.load(Ordering::SeqCst)
+}
+
+pub fn is_dragging() -> bool {
+    DRAGGING.load(Ordering::SeqCst)
+}
+
+pub fn main_hwnd() -> isize {
+    MAIN_HWND.load(Ordering::SeqCst)
+}
+
+pub fn set_last_target_hwnd(hwnd: isize) {
+    LAST_TARGET_HWND.store(hwnd, Ordering::SeqCst);
+}
+
+pub fn since_shown_ms() -> u64 {
+    now_epoch_ms().saturating_sub(SHOWN_AT_MS.load(Ordering::SeqCst))
+}
+
+/// Captures raw Win32 foreground + GUI thread focus/caret diagnostics for verification.
+pub fn focus_state_diag() -> String {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return "fg=0x0 focus=0x0 caret=0x0".to_string();
+        }
+        let mut pid = 0u32;
+        let tid = GetWindowThreadProcessId(fg, Some(&mut pid));
+        let mut gti = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        if GetGUIThreadInfo(tid, &mut gti).is_ok() {
+            format!(
+                "fg=0x{:X} tid={tid} hwndFocus=0x{:X} hwndCaret=0x{:X} caretRect=({},{},{},{})",
+                fg.0 as usize,
+                gti.hwndFocus.0 as usize,
+                gti.hwndCaret.0 as usize,
+                gti.rcCaret.left,
+                gti.rcCaret.top,
+                gti.rcCaret.right,
+                gti.rcCaret.bottom
+            )
+        } else {
+            format!("fg=0x{:X} tid={tid} gti=ERR", fg.0 as usize)
+        }
+    }
+}
+
+fn window_class_name(hwnd: HWND) -> String {
+    unsafe {
+        let mut buf = [0u16; 128];
+        let len = GetClassNameW(hwnd, &mut buf);
+        if len > 0 {
+            String::from_utf16_lossy(&buf[..len as usize])
+        } else {
+            String::from("?")
+        }
+    }
+}
+
+unsafe extern "system" fn overlay_subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _uid_subclass: usize,
+    _dw_ref_data: usize,
+) -> LRESULT {
+    let is_main = hwnd.0 as isize == MAIN_HWND.load(Ordering::Relaxed);
+    if is_main {
+        if msg == WM_NCCALCSIZE && wparam.0 != 0 {
+            // Strip all Win32 non-client frame margins (eliminates 6-8px white border on borderless toolwindow)
+            return LRESULT(0);
+        }
+        if msg == WM_NCPAINT {
+            // Suppress any residual OS non-client title bar / border painting
+            return LRESULT(0);
+        }
+        if msg == WM_NCACTIVATE {
+            // Prevent DefWindowProc from painting classic caption bar / title text ("Klip") on activation transitions
+            return LRESULT(1);
+        }
+        if msg == WM_ENTERSIZEMOVE {
+            DRAGGING.store(true, Ordering::SeqCst);
+        } else if msg == WM_EXITSIZEMOVE {
+            DRAGGING.store(false, Ordering::SeqCst);
+        }
+    }
+    if msg == WM_MOUSEACTIVATE && !ACTIVE_MODE.load(Ordering::SeqCst) {
+        return LRESULT(MA_NOACTIVATE as isize);
+    }
+    DefSubclassProc(hwnd, msg, wparam, lparam)
+}
+
+fn subclass_if_new(hwnd: HWND, label: &str) {
+    let raw = hwnd.0 as isize;
+    if raw == 0 {
+        return;
+    }
+    let mut set = subclass_set().lock();
+    if set.contains(&raw) {
+        return;
+    }
+    let cls = window_class_name(hwnd);
+    let ok = unsafe { SetWindowSubclass(hwnd, Some(overlay_subclass_proc), SUBCLASS_ID, 0).as_bool() };
+    // Record attempted HWNDs even when cross-process WebView2 children reject SetWindowSubclass
+    // so show_noactivate does not retry and flush trace logs on every Win+V press.
+    set.insert(raw);
+    win32_hotkey::trace_log(format!(
+        "OVERLAY_SUBCLASS role={label} hwnd=0x{:X} class={cls} ok={ok}",
+        raw as usize
+    ));
+}
+
+unsafe extern "system" fn enum_child_proc(hwnd: HWND, _lparam: LPARAM) -> BOOL {
+    subclass_if_new(hwnd, "child");
+    BOOL(1)
+}
+
+/// Ensures the top-level HWND and all current WebView2 child HWNDs have the WM_MOUSEACTIVATE subclass.
+pub fn ensure_subclasses(top_hwnd: HWND) {
+    subclass_if_new(top_hwnd, "top");
+    unsafe {
+        let _ = EnumChildWindows(top_hwnd, Some(enum_child_proc), LPARAM(0));
+    }
+}
+
+fn strip_nonclient_frame_styles(hwnd: HWND) {
+    unsafe {
+        let cur = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let chrome_mask = (WS_CAPTION.0
+            | WS_THICKFRAME.0
+            | WS_BORDER.0
+            | WS_DLGFRAME.0
+            | WS_SYSMENU.0
+            | WS_MINIMIZEBOX.0
+            | WS_MAXIMIZEBOX.0) as isize;
+        let next = (cur & !chrome_mask) | (WS_POPUP.0 as isize);
+        if next != cur {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, next);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
+pub fn frame_geometry_diag(hwnd: HWND) -> String {
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let mut wr = RECT::default();
+        let mut cr = RECT::default();
+        let _ = GetWindowRect(hwnd, &mut wr);
+        let _ = GetClientRect(hwnd, &mut cr);
+        let ww = wr.right - wr.left;
+        let wh = wr.bottom - wr.top;
+        let cw = cr.right - cr.left;
+        let ch = cr.bottom - cr.top;
+        let is_popup = (style & WS_POPUP.0) != 0;
+        let has_sysmenu = (style & WS_SYSMENU.0) != 0;
+        let has_appwin = (ex & WS_EX_APPWINDOW.0) != 0;
+        format!(
+            "style=0x{style:X} ex=0x{ex:X} popup={is_popup} sysmenu={has_sysmenu} appwin={has_appwin} win=({ww}x{wh}) client=({cw}x{ch}) nc_delta=({},{})",
+            ww - cw,
+            wh - ch
+        )
+    }
+}
+
+fn apply_noactivate_style(hwnd: HWND, enable_noactivate: bool) {
+    strip_nonclient_frame_styles(hwnd);
+    unsafe {
+        let cur = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let base = cur & !(WS_EX_APPWINDOW.0 as isize);
+        let next = if enable_noactivate {
+            base | (WS_EX_NOACTIVATE.0 as isize) | (WS_EX_TOOLWINDOW.0 as isize)
+        } else {
+            (base & !(WS_EX_NOACTIVATE.0 as isize)) | (WS_EX_TOOLWINDOW.0 as isize)
+        };
+        if next != cur {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
+/// Installs WS_EX_NOACTIVATE + subclassing at startup and clears Win32 caption text.
+pub fn init_overlay(hwnd: HWND) {
+    MAIN_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
+    ACTIVE_MODE.store(false, Ordering::SeqCst);
+    DRAGGING.store(false, Ordering::SeqCst);
+    unsafe {
+        let _ = SetWindowTextW(hwnd, w!(""));
+    }
+    apply_noactivate_style(hwnd, true);
+    ensure_subclasses(hwnd);
+}
+
+fn set_escape_hotkey_enabled(enabled: bool) {
+    let tid = DISMISS_THREAD_ID.load(Ordering::Relaxed);
+    if tid != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(
+                tid,
+                WM_SET_ESC_HOTKEY,
+                WPARAM(if enabled { 1 } else { 0 }),
+                LPARAM(0),
+            );
+        }
+    }
+}
+
+fn set_mouse_hook_enabled(enabled: bool) {
+    let tid = DISMISS_THREAD_ID.load(Ordering::Relaxed);
+    if tid != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(
+                tid,
+                WM_SET_MOUSE_HOOK,
+                WPARAM(if enabled { 1 } else { 0 }),
+                LPARAM(0),
+            );
+        }
+    }
+}
+
+/// Shows the Klip overlay without stealing Win32 foreground activation or browser caret.
+pub fn show_noactivate(hwnd: HWND) {
+    MAIN_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
+    ACTIVE_MODE.store(false, Ordering::SeqCst);
+    apply_noactivate_style(hwnd, true);
+    ensure_subclasses(hwnd);
+
+    SHOWN_AT_MS.store(now_epoch_ms(), Ordering::SeqCst);
+    OVERLAY_VISIBLE.store(true, Ordering::SeqCst);
+    set_mouse_hook_enabled(true);
+    set_escape_hotkey_enabled(true);
+
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+    win32_hotkey::trace_log(format!("FRAME_GEOM {}", frame_geometry_diag(hwnd)));
+}
+
+/// Hides the overlay and resets back to Stage-1 non-activating mode.
+pub fn hide_overlay(hwnd: HWND) {
+    OVERLAY_VISIBLE.store(false, Ordering::SeqCst);
+    ACTIVE_MODE.store(false, Ordering::SeqCst);
+    DRAGGING.store(false, Ordering::SeqCst);
+    set_escape_hotkey_enabled(false);
+    set_mouse_hook_enabled(false);
+    apply_noactivate_style(hwnd, true);
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+}
+
+/// Stage-2 Two-Stage Focus: explicitly promotes Klip to an active window when user clicks search/settings.
+pub fn promote_to_active(hwnd: HWND) {
+    if !OVERLAY_VISIBLE.load(Ordering::SeqCst) {
+        return;
+    }
+    ACTIVE_MODE.store(true, Ordering::SeqCst);
+    set_escape_hotkey_enabled(false);
+    apply_noactivate_style(hwnd, false);
+    unsafe {
+        let ok = SetForegroundWindow(hwnd).as_bool();
+        win32_hotkey::trace_log(format!(
+            "OVERLAY_PROMOTE_ACTIVE hwnd=0x{:X} set_fg={ok} {}",
+            hwnd.0 as usize,
+            focus_state_diag()
+        ));
+    }
+}
+
+/// Starts background dismiss watcher (outside-click WH_MOUSE_LL + EVENT_SYSTEM_FOREGROUND).
+pub fn start_dismiss_watcher(on_dismiss: DismissCallback) {
+    *DISMISS_CB.lock() = Some(on_dismiss);
+
+    thread::Builder::new()
+        .name("klip-overlay-dismiss".to_string())
+        .spawn(|| unsafe {
+            let tid = GetCurrentThreadId();
+            DISMISS_THREAD_ID.store(tid, Ordering::SeqCst);
+
+            let hmod = GetModuleHandleW(None).unwrap_or_default();
+            // Dynamic WH_MOUSE_LL lifecycle: installed only while overlay is visible to keep idle CPU at 0%.
+            let mut mouse_hook: Option<HHOOK> = None;
+
+            let fg_hook: HWINEVENTHOOK = SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_FOREGROUND,
+                None,
+                Some(win_event_proc),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            );
+
+            win32_hotkey::trace_log(format!(
+                "DISMISS_WATCHER_START tid={tid} mouse_hook=dynamic fg_hook={}",
+                !fg_hook.0.is_null()
+            ));
+
+            let mut esc_registered = false;
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                if msg.message == WM_SET_MOUSE_HOOK {
+                    let want = msg.wParam.0 != 0;
+                    if want && mouse_hook.is_none() {
+                        mouse_hook =
+                            SetWindowsHookExW(WH_MOUSE_LL, Some(low_level_mouse_proc), hmod, 0).ok();
+                    } else if !want {
+                        if let Some(h) = mouse_hook.take() {
+                            let _ = UnhookWindowsHookEx(h);
+                        }
+                    }
+                } else if msg.message == WM_SET_ESC_HOTKEY {
+                    let want = msg.wParam.0 != 0;
+                    if want && !esc_registered {
+                        esc_registered = RegisterHotKey(
+                            HWND(std::ptr::null_mut()),
+                            ESCAPE_HOTKEY_ID,
+                            HOT_KEY_MODIFIERS(MOD_NOREPEAT.0),
+                            VK_ESCAPE.0 as u32,
+                        )
+                        .is_ok();
+                    } else if !want && esc_registered {
+                        let _ = UnregisterHotKey(HWND(std::ptr::null_mut()), ESCAPE_HOTKEY_ID);
+                        esc_registered = false;
+                    }
+                } else if msg.message == WM_HOTKEY && msg.wParam.0 as i32 == ESCAPE_HOTKEY_ID {
+                    if OVERLAY_VISIBLE.load(Ordering::SeqCst) && !ACTIVE_MODE.load(Ordering::SeqCst) {
+                        if let Some(cb) = DISMISS_CB.lock().clone() {
+                            cb("escape_hotkey");
+                        }
+                    }
+                } else if msg.message == WM_FORWARD_WHEEL {
+                    if OVERLAY_VISIBLE.load(Ordering::SeqCst) && !ACTIVE_MODE.load(Ordering::SeqCst) {
+                        let horizontal = msg.wParam.0 != 0;
+                        let raw_delta = msg.lParam.0 as i16;
+                        let lines = system_wheel_scroll_lines();
+                        let px = wheel_delta_to_pixels(raw_delta, lines, horizontal);
+                        let (dx, dy) = if horizontal { (px, 0.0) } else { (0.0, px) };
+                        if let Some(cb) = WHEEL_CB.lock().clone() {
+                            cb(dx, dy);
+                        }
+                    }
+                } else if msg.message == WM_DISMISS_OVERLAY {
+                    let reason = match msg.wParam.0 {
+                        1 => "outside_click",
+                        2 => "foreground_changed",
+                        _ => "unknown",
+                    };
+                    if OVERLAY_VISIBLE.load(Ordering::SeqCst) {
+                        if let Some(cb) = DISMISS_CB.lock().clone() {
+                            cb(reason);
+                        }
+                    }
+                } else {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+
+            if esc_registered {
+                let _ = UnregisterHotKey(HWND(std::ptr::null_mut()), ESCAPE_HOTKEY_ID);
+            }
+
+            if let Some(h) = mouse_hook {
+                let _ = UnhookWindowsHookEx(h);
+            }
+            if !fg_hook.0.is_null() {
+                let _ = UnhookWinEvent(fg_hook);
+            }
+        })
+        .expect("Failed to spawn overlay dismiss watcher thread");
+}
+
+unsafe extern "system" fn low_level_mouse_proc(
+    code: i32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if code >= 0 && OVERLAY_VISIBLE.load(Ordering::Relaxed) && !DRAGGING.load(Ordering::Relaxed) {
+        let msg = wparam.0 as u32;
+        if (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL) && !ACTIVE_MODE.load(Ordering::Relaxed) {
+            let raw = MAIN_HWND.load(Ordering::Relaxed);
+            if raw != 0 {
+                let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
+                let mut rect = RECT::default();
+                if GetWindowRect(HWND(raw as *mut std::ffi::c_void), &mut rect).is_ok() {
+                    let pt = POINT { x: info.pt.x, y: info.pt.y };
+                    if PtInRect(&rect, pt).as_bool() {
+                        // Z-order check: only hijack scroll if Klip is actually the topmost window at cursor
+                        let hit = WindowFromPoint(pt);
+                        let root = if !hit.0.is_null() {
+                            GetAncestor(hit, GA_ROOT).0 as isize
+                        } else {
+                            0
+                        };
+                        if root == raw {
+                            let tid = DISMISS_THREAD_ID.load(Ordering::Relaxed);
+                            if tid != 0 {
+                                let raw_delta = extract_wheel_delta(info.mouseData);
+                                let horiz = usize::from(msg == WM_MOUSEHWHEEL);
+                                let _ = PostThreadMessageW(
+                                    tid,
+                                    WM_FORWARD_WHEEL,
+                                    WPARAM(horiz),
+                                    LPARAM(raw_delta as isize),
+                                );
+                            }
+                            // Swallow wheel event so underlying app does not scroll while hovering Klip
+                            return LRESULT(1);
+                        }
+                    }
+                }
+            }
+        } else if msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN {
+            if since_shown_ms() > 150 {
+                let raw = MAIN_HWND.load(Ordering::Relaxed);
+                if raw != 0 {
+                    let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
+                    let mut rect = RECT::default();
+                    if GetWindowRect(HWND(raw as *mut std::ffi::c_void), &mut rect).is_ok() {
+                        let inside = PtInRect(&rect, POINT { x: info.pt.x, y: info.pt.y }).as_bool();
+                        if !inside {
+                            let tid = DISMISS_THREAD_ID.load(Ordering::Relaxed);
+                            if tid != 0 {
+                                let _ = PostThreadMessageW(
+                                    tid,
+                                    WM_DISMISS_OVERLAY,
+                                    WPARAM(1),
+                                    LPARAM(0),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    CallNextHookEx(None, code, wparam, lparam)
+}
+
+unsafe extern "system" fn win_event_proc(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    _id_object: i32,
+    _id_child: i32,
+    _event_thread: u32,
+    _event_time: u32,
+) {
+    if event != EVENT_SYSTEM_FOREGROUND {
+        return;
+    }
+    if !OVERLAY_VISIBLE.load(Ordering::Relaxed)
+        || ACTIVE_MODE.load(Ordering::Relaxed)
+        || DRAGGING.load(Ordering::Relaxed)
+    {
+        return;
+    }
+    if since_shown_ms() <= 150 {
+        return;
+    }
+    let new_fg = hwnd.0 as isize;
+    let ours = MAIN_HWND.load(Ordering::Relaxed);
+    let target = LAST_TARGET_HWND.load(Ordering::Relaxed);
+    if new_fg != 0 && new_fg != ours && new_fg != target {
+        let tid = DISMISS_THREAD_ID.load(Ordering::Relaxed);
+        if tid != 0 {
+            let _ = PostThreadMessageW(tid, WM_DISMISS_OVERLAY, WPARAM(2), LPARAM(0));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{extract_wheel_delta, wheel_delta_to_pixels};
+
+    #[test]
+    fn extract_wheel_delta_decodes_signed_i16_high_word() {
+        let pack = |delta: i16| -> u32 { ((delta as u16) as u32) << 16 };
+        assert_eq!(extract_wheel_delta(pack(120)), 120);
+        assert_eq!(extract_wheel_delta(pack(-120)), -120);
+        assert_eq!(extract_wheel_delta(pack(15)), 15);
+        assert_eq!(extract_wheel_delta(pack(-15)), -15);
+        assert_eq!(extract_wheel_delta(0), 0);
+        // Low-word flags must be ignored
+        assert_eq!(extract_wheel_delta(pack(-120) | 0x0000_FFFF), -120);
+    }
+
+    #[test]
+    fn wheel_delta_handles_standard_detents_and_precision_touchpad() {
+        // Scroll down (-120) with 3 lines -> positive scrollTop (+84px)
+        assert!((wheel_delta_to_pixels(-120, 3, false) - 84.0).abs() < 1e-6);
+        // Scroll up (+120) with 3 lines -> negative scrollTop (-84px)
+        assert!((wheel_delta_to_pixels(120, 3, false) + 84.0).abs() < 1e-6);
+        // Precision touchpad small high-res tick (-15 / +15) -> +10.5px / -10.5px
+        assert!((wheel_delta_to_pixels(-15, 3, false) - 10.5).abs() < 1e-6);
+        assert!((wheel_delta_to_pixels(15, 3, false) + 10.5).abs() < 1e-6);
+        // Horizontal wheel (+120 / -120 / +15 / -15) -> positive/negative scrollLeft
+        assert!((wheel_delta_to_pixels(120, 3, true) - 84.0).abs() < 1e-6);
+        assert!((wheel_delta_to_pixels(-120, 3, true) + 84.0).abs() < 1e-6);
+        assert!((wheel_delta_to_pixels(15, 3, true) - 10.5).abs() < 1e-6);
+        assert!((wheel_delta_to_pixels(-15, 3, true) + 10.5).abs() < 1e-6);
+        // Zero lines clamps to 1
+        assert!((wheel_delta_to_pixels(-120, 0, false) - 28.0).abs() < 1e-6);
+    }
+}

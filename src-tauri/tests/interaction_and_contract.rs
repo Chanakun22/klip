@@ -1,0 +1,474 @@
+use klip_lib::model::{AppSettings, ClipKind, NewClip, SearchQuery};
+use klip_lib::storage::{Storage, UNPINNED_TTL_MS};
+use klip_lib::{clamp_pos_to_work_area, compute_anchor_pos};
+use rusqlite::{params, Connection};
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+fn temp_test_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("klip_test_{name}_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn check_sqlite_and_fts_integrity(db_path: &PathBuf) {
+    let conn = Connection::open(db_path).unwrap();
+    let integrity: String = conn
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(integrity, "ok", "SQLite PRAGMA integrity_check failed");
+
+    conn.execute(
+        "INSERT INTO clips_fts(clips_fts) VALUES('integrity-check')",
+        [],
+    )
+    .expect("FTS5 integrity-check failed");
+}
+
+// ---------------------------------------------------------------------------
+// 1. Contract Tests (Rust <-> TypeScript IPC & legacy settings.json)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn contract_settings_json_matches_typescript_camel_case_and_legacy_defaults() {
+    // Verify current AppSettings serializes exact camelCase keys expected by src/types.ts
+    let default_settings = AppSettings::default();
+    let val = serde_json::to_value(&default_settings).unwrap();
+    let obj = val.as_object().unwrap();
+
+    for expected_key in [
+        "interceptWinV",
+        "fallbackHotkey",
+        "maxHistoryItems",
+        "paused",
+        "excludedApps",
+        "theme",
+        "pasteAsPlainDefault",
+        "windowPositionMode",
+        "fixedAnchor",
+        "savedWindowPos",
+        "showInTaskbar",
+        "launchAtStartup",
+        "retentionHours",
+    ] {
+        assert!(
+            obj.contains_key(expected_key),
+            "Missing expected TS contract key `{expected_key}` in AppSettings JSON"
+        );
+    }
+
+    // Verify SearchQuery deserializes exact camelCase JSON sent from src/api.ts
+    let query_json = r#"{
+        "query": "ทดสอบ",
+        "kind": "code",
+        "pinnedOnly": true,
+        "collection": "work",
+        "limit": 120
+    }"#;
+    let parsed: SearchQuery = serde_json::from_str(query_json).unwrap();
+    assert_eq!(parsed.query, "ทดสอบ");
+    assert_eq!(parsed.kind, Some(ClipKind::Code));
+    assert!(parsed.pinned_only);
+    assert_eq!(parsed.collection.as_deref(), Some("work"));
+    assert_eq!(parsed.limit, 120);
+}
+
+// ---------------------------------------------------------------------------
+// 2. Window Placement Edge Cases (Multi-monitor negative coords, portrait, huge window)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn placement_handles_negative_secondary_monitor_and_oversized_window() {
+    // Left secondary monitor: work area [-1920, 0] to [0, 1040]
+    let (x, y) = compute_anchor_pos("bottom_right", 384, 512, -1920, 0, 0, 1040, 14);
+    assert_eq!((x, y), (-398, 514));
+
+    let (x, y) = compute_anchor_pos("top_left", 384, 512, -1920, 0, 0, 1040, 14);
+    assert_eq!((x, y), (-1906, 14));
+
+    // Free-mode clamp when saved pos is far offscreen on disconnected monitor
+    let (cx, cy) = clamp_pos_to_work_area(4000, -2000, 384, 512, -1920, 0, 0, 1040, 0);
+    assert_eq!((cx, cy), (-384, 0));
+
+    // Oversized window larger than small work area (e.g. 320x400): must not panic in clamp()
+    let (ox, oy) = compute_anchor_pos("center", 500, 700, 0, 0, 320, 400, 14);
+    assert_eq!((ox, oy), (14, 14));
+}
+
+// ---------------------------------------------------------------------------
+// 3. Feature Interaction: File clip thumbnail orphan leak on delete/TTL purge
+// ---------------------------------------------------------------------------
+
+#[test]
+fn interaction_file_clip_thumbnail_is_cleaned_up_on_delete_and_ttl_purge() {
+    let dir = temp_test_dir("file_thumb_cleanup");
+    let store = Storage::open(&dir).unwrap();
+    let blobs_dir = dir.join("blobs");
+
+    // Create a fake file thumbnail (ClipKind::File has blob_path = None, thumb_path = Some(...))
+    let thumb_file = blobs_dir.join("deadbeef_filethumb.png");
+    fs::write(&thumb_file, b"fake-png-bytes").unwrap();
+    assert!(thumb_file.exists());
+
+    let clip = store
+        .upsert_clip(
+            NewClip {
+                content_hash: "file_clip_1".to_string(),
+                kind: ClipKind::File,
+                text_content: Some("C:\\temp\\photo.png".to_string()),
+                html_content: None,
+                preview_text: "photo.png".to_string(),
+                blob_path: None,
+                thumb_path: Some(thumb_file.to_string_lossy().into_owned()),
+                image_width: Some(128),
+                image_height: Some(128),
+                byte_size: 1024,
+                source_app: Some("explorer.exe".to_string()),
+                source_title: None,
+            },
+            500,
+        )
+        .unwrap();
+
+    store.delete_clip(clip.id).unwrap();
+    check_sqlite_and_fts_integrity(&dir.join("klip.db"));
+
+    let thumb_still_exists = thumb_file.exists();
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        !thumb_still_exists,
+        "BUG: Deleting a File clip with blob_path=None left orphan thumb_path on disk!"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 4. Feature Interaction: Re-copying (dedup) near 24h TTL expiry
+// ---------------------------------------------------------------------------
+
+#[test]
+fn interaction_recopy_dedup_behavior_across_24h_ttl_boundary() {
+    let dir = temp_test_dir("recopy_ttl");
+    let store = Storage::open(&dir).unwrap();
+    let db_path = dir.join("klip.db");
+
+    // Insert a clip and backdate its created_at to 23h 50m ago
+    let item = store
+        .upsert_clip(
+            NewClip {
+                content_hash: "recopy_hash".to_string(),
+                kind: ClipKind::Text,
+                text_content: Some("important token".to_string()),
+                html_content: None,
+                preview_text: "important token".to_string(),
+                blob_path: None,
+                thumb_path: None,
+                image_width: None,
+                image_height: None,
+                byte_size: 15,
+                source_app: Some("Code.exe".to_string()),
+                source_title: None,
+            },
+            500,
+        )
+        .unwrap();
+
+    let now = now_ms();
+    let almost_expired = now - UNPINNED_TTL_MS + (10 * 60 * 1000); // 23h50m ago
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute(
+            "UPDATE clips SET created_at = ?1, updated_at = ?1 WHERE id = ?2",
+            params![almost_expired, item.id],
+        )
+        .unwrap();
+    }
+
+    // User re-copies the exact same text at T = now (23h50m after original copy)
+    let recopied = store
+        .upsert_clip(
+            NewClip {
+                content_hash: "recopy_hash".to_string(),
+                kind: ClipKind::Text,
+                text_content: Some("important token".to_string()),
+                html_content: None,
+                preview_text: "important token".to_string(),
+                blob_path: None,
+                thumb_path: None,
+                image_width: None,
+                image_height: None,
+                byte_size: 15,
+                source_app: Some("Code.exe".to_string()),
+                source_title: None,
+            },
+            500,
+        )
+        .unwrap();
+
+    // 15 minutes later (T = now + 15m), purge runs.
+    // Note: created_at was NOT refreshed by upsert_clip (still 23h50m ago -> now 24h05m ago!).
+    let deleted = store
+        .purge_expired_at(now + (15 * 60 * 1000), UNPINNED_TTL_MS)
+        .unwrap();
+
+    println!(
+        "  [OBSERVATION] recopied.created_at={} recopied.updated_at={} deleted_after_15m={}",
+        recopied.created_at, recopied.updated_at, deleted
+    );
+
+    // Document & lock product spec: strict creation TTL purges re-copied clip after 24h from created_at
+    assert_eq!(recopied.use_count, 2);
+    assert_eq!(
+        deleted, 1,
+        "Expected strict-created_at TTL to purge re-copied clip after 24h from creation"
+    );
+
+    // Also lock product spec: unpinning a clip whose created_at is >24h old makes it immediately eligible for TTL purge
+    let pinned_old = store
+        .upsert_clip(
+            NewClip {
+                content_hash: "unpin_strict_ttl".to_string(),
+                kind: ClipKind::Text,
+                text_content: Some("pinned 48h ago".to_string()),
+                html_content: None,
+                preview_text: "pinned 48h ago".to_string(),
+                blob_path: None,
+                thumb_path: None,
+                image_width: None,
+                image_height: None,
+                byte_size: 14,
+                source_app: Some("Code.exe".to_string()),
+                source_title: None,
+            },
+            500,
+        )
+        .unwrap();
+    store.toggle_pin(pinned_old.id).unwrap();
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute(
+            "UPDATE clips SET created_at = ?1, updated_at = ?1 WHERE id = ?2",
+            params![now - (UNPINNED_TTL_MS * 2), pinned_old.id],
+        )
+        .unwrap();
+    }
+    assert_eq!(store.purge_expired_at(now, UNPINNED_TTL_MS).unwrap(), 0);
+    store.toggle_pin(pinned_old.id).unwrap(); // unpin
+    assert_eq!(store.purge_expired_at(now, UNPINNED_TTL_MS).unwrap(), 1);
+
+    check_sqlite_and_fts_integrity(&db_path);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------
+// 5. Stateful Differential & Invariant Test (Storage vs Naive Reference Model)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+struct RefClip {
+    hash: String,
+    text: String,
+    pinned: bool,
+    collection: Option<String>,
+    created_at: i64,
+}
+
+#[test]
+fn differential_stateful_storage_matches_reference_model_and_preserves_invariants() {
+    let dir = temp_test_dir("diff_stateful");
+    let store = Storage::open(&dir).unwrap();
+    let db_path = dir.join("klip.db");
+
+    // Deterministic LCG PRNG (zero external dependencies)
+    let mut seed: u64 = 0x5EED_CAFE_1234_5678;
+    let mut next_u64 = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        seed
+    };
+
+    let mut model: HashMap<i64, RefClip> = HashMap::new();
+    let kinds = [ClipKind::Text, ClipKind::Code, ClipKind::Link, ClipKind::Color];
+    let collections = [None, Some("work".to_string()), Some("snippets".to_string())];
+
+    for step in 0..120usize {
+        let op = next_u64() % 6;
+        match op {
+            0 | 1 => {
+                // Upsert new or duplicate clip
+                let idx = (next_u64() % 25) as usize;
+                let hash = format!("h_{idx:02}");
+                let kind = kinds[idx % kinds.len()];
+                let text = if idx % 3 == 0 {
+                    format!("ภาษาไทย clip_{idx:02} payload")
+                } else {
+                    format!("ascii_token_{idx:02} fn main() {{}}")
+                };
+                let clip = store
+                    .upsert_clip(
+                        NewClip {
+                            content_hash: hash.clone(),
+                            kind,
+                            text_content: Some(text.clone()),
+                            html_content: None,
+                            preview_text: text.clone(),
+                            blob_path: None,
+                            thumb_path: None,
+                            image_width: None,
+                            image_height: None,
+                            byte_size: text.len(),
+                            source_app: Some("Code.exe".to_string()),
+                            source_title: None,
+                        },
+                        500,
+                    )
+                    .unwrap();
+
+                model
+                    .entry(clip.id)
+                    .and_modify(|e| {
+                        // Dedup preserves pinned/collection/created_at
+                        e.hash = hash.clone();
+                    })
+                    .or_insert(RefClip {
+                        hash,
+                        text,
+                        pinned: clip.pinned,
+                        collection: clip.collection.clone(),
+                        created_at: clip.created_at,
+                    });
+            }
+            2 => {
+                // Toggle pin on a random existing clip
+                let ids: Vec<i64> = model.keys().copied().collect();
+                if !ids.is_empty() {
+                    let id = ids[(next_u64() as usize) % ids.len()];
+                    let updated = store.toggle_pin(id).unwrap();
+                    model.get_mut(&id).unwrap().pinned = updated.pinned;
+                }
+            }
+            3 => {
+                // Update collection on a random existing clip
+                let ids: Vec<i64> = model.keys().copied().collect();
+                if !ids.is_empty() {
+                    let id = ids[(next_u64() as usize) % ids.len()];
+                    let col = collections[(next_u64() as usize) % collections.len()].clone();
+                    let updated = store.update_collection(id, col.clone()).unwrap();
+                    model.get_mut(&id).unwrap().collection = updated.collection;
+                }
+            }
+            4 => {
+                // Delete a random clip
+                let ids: Vec<i64> = model.keys().copied().collect();
+                if !ids.is_empty() {
+                    let id = ids[(next_u64() as usize) % ids.len()];
+                    store.delete_clip(id).unwrap();
+                    model.remove(&id);
+                }
+            }
+            _ => {
+                // Expire a subset of clips by backdating created_at > 24h and running purge_expired
+                let ids: Vec<i64> = model.keys().copied().collect();
+                if !ids.is_empty() {
+                    let id = ids[(next_u64() as usize) % ids.len()];
+                    let old_ts = now_ms() - UNPINNED_TTL_MS - 60_000;
+                    {
+                        let conn = Connection::open(&db_path).unwrap();
+                        conn.execute(
+                            "UPDATE clips SET created_at = ?1 WHERE id = ?2",
+                            params![old_ts, id],
+                        )
+                        .unwrap();
+                    }
+                    model.get_mut(&id).unwrap().created_at = old_ts;
+                    let deleted = store.purge_expired().unwrap();
+                    let expected_deleted = if !model[&id].pinned { 1 } else { 0 };
+                    assert_eq!(
+                        deleted, expected_deleted,
+                        "step {step}: purge_expired mismatch for id={id} pinned={}",
+                        model[&id].pinned
+                    );
+                    if expected_deleted == 1 {
+                        model.remove(&id);
+                    }
+                }
+            }
+        }
+
+        // Differential check every 10 steps
+        if step % 10 == 9 {
+            let (total, pinned, _bytes) = store.counts_and_blob_bytes().unwrap();
+            let expected_total = model.len();
+            let expected_pinned = model.values().filter(|c| c.pinned).count();
+            assert_eq!(total, expected_total, "step {step}: total_count mismatch");
+            assert_eq!(pinned, expected_pinned, "step {step}: pinned_count mismatch");
+
+            // Empty search must return exact same IDs as model
+            let resp = store
+                .search(&SearchQuery {
+                    query: String::new(),
+                    kind: None,
+                    pinned_only: false,
+                    collection: None,
+                    limit: 500,
+                })
+                .unwrap();
+            assert_eq!(resp.items.len(), expected_total, "step {step}: search len mismatch");
+            assert_eq!(resp.total_count, expected_total, "step {step}: search total_count mismatch");
+
+            // Pinned-only search must return exact pinned count
+            let pinned_resp = store
+                .search(&SearchQuery {
+                    query: String::new(),
+                    kind: None,
+                    pinned_only: true,
+                    collection: None,
+                    limit: 500,
+                })
+                .unwrap();
+            assert_eq!(
+                pinned_resp.items.len(),
+                expected_pinned,
+                "step {step}: pinned_only search mismatch"
+            );
+
+            // Thai FTS5 search must match reference model
+            let thai_resp = store
+                .search(&SearchQuery {
+                    query: "ภาษาไทย".to_string(),
+                    kind: None,
+                    pinned_only: false,
+                    collection: None,
+                    limit: 500,
+                })
+                .unwrap();
+            let expected_thai = model
+                .values()
+                .filter(|c| c.text.contains("ภาษาไทย"))
+                .count();
+            assert_eq!(
+                thai_resp.items.len(),
+                expected_thai,
+                "step {step}: Thai FTS5 search mismatch"
+            );
+        }
+    }
+
+    // Clear unpinned must preserve all pinned items and zero unpinned
+    store.clear_unpinned().unwrap();
+    model.retain(|_, c| c.pinned);
+    let (total_after, pinned_after, _) = store.counts_and_blob_bytes().unwrap();
+    assert_eq!(total_after, model.len());
+    assert_eq!(pinned_after, model.len());
+
+    check_sqlite_and_fts_integrity(&db_path);
+    let _ = fs::remove_dir_all(&dir);
+}

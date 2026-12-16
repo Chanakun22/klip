@@ -1,0 +1,62 @@
+[package]
+name = "klip"
+version = "1.0.0"
+description = "High-speed Windows Clipboard Manager"
+authors = ["Klip"]
+edition = "2021"
+
+[lib]
+name = "klip_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+blake3 = "1.5"
+nucleo-matcher = "0.3"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg", "webp", "gif"] }
+parking_lot = "0.12"
+url = "2.5"
+dirs = "5"
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows-core = "0.62"
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
+
+[profile.release.package.image]
+opt-level = 3
+
+[profile.release.package.nucleo-matcher]
+opt-level = 3
