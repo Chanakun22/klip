@@ -5,6 +5,14 @@ All notable changes to **Klip** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.1] - 2026-12-18
+
+### Fixed
+- **Storage & Search Correctness**: Protected content-addressed image/thumbnail blobs from self-deletion when re-copying an expired clip, acquired `hot_cache.write()` while holding the SQLite write lock to prevent cross-thread cache inversion, retained FTS5 matches occurring past character 1024 during Stage-3 scoring, aligned legacy `settings.json` `launchAtStartup` default with `AppSettings::default()` (`true`), and switched `make_preview` to UAX #29 grapheme clusters.
+- **Win32 Clipboard, Hotkey & Overlay Reliability**: Fixed UIPI elevation detection when `OpenProcess` succeeds but `OpenProcessToken` returns access denied, validated cached paste targets with `IsWindow` and verified `SetForegroundWindow` before `SendInput(Ctrl+V)`, closed the `SELF_PASTE_SEQ` TOCTOU window after `OpenClipboard`, freed `HGLOBAL` on lock/`SetClipboardData` failure, dynamically unregistered/re-registered `Win+V` on Settings toggle with key-repeat suppression in `WH_KEYBOARD_LL`, fixed `HKEY` leak in `set_autostart_enabled`, and checked `GetMessageW(...) > 0` across message pumps.
+- **Native UI (`iced`) Stability & Thai UX**: Eliminated Rust 2021 `cmd_queue` `MutexGuard` retention across the wake command loop, routed updater errors to toasts instead of overwriting `self.error`, refreshed clip list/images when closing Settings opened from Tray, reverted unsaved Language/Font Size previews on hide, switched Stage-2 `Ctrl+*` shortcuts to physical key codes so they work on Thai keyboard layouts, guarded `ImageDecoded` completions with a cache generation counter, prevented UTF-8 boundary panics in `parse_css_color`, and added Quick Look fallback when full-res decode fails.
+- **Self-Updater Hygiene**: Deferred `cleanup_previous_update()` until after the single-instance mutex check, propagated `WinHttpSetOption` redirect-policy errors, and skipped malformed/comment lines in `SHA256SUMS.txt`.
+
 ## [2.2.0] - 2026-12-17
 
 ### Added
