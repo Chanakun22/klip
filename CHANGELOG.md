@@ -5,6 +5,14 @@ All notable changes to **Klip** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-17
+
+### Added
+- **In-App Self-Updater (WinHTTP + CNG SHA-256)**: Added a zero-dependency Windows updater that checks `Chanakun22/klip` GitHub Releases in the background (5s delayed startup, 6h interval) and on demand in Settings, surfaces a compact `↑ vX.Y.Z` button in the footer only when a newer stable release exists, verifies `SHA256SUMS.txt` via Windows CNG `BCryptHash` and HTTPS host allowlist across redirects, atomically swaps the running executable via `MoveFileExW` with rollback, releases the single-instance mutex before relaunch, and cleans up `.old` backups on next launch.
+
+### Fixed
+- **Thai & Unicode Search Highlight Alignment**: Fixed a coordinate space mismatch where `nucleo-matcher` emitted UAX #29 Extended Grapheme Cluster indices while `build_highlighted_text` sliced by Unicode scalar values (`char`), causing highlights to shift left after Thai combining marks (`ถ้`, `ด้`), decomposed accents (`cafe\u{0301}`), or ZWJ emoji. Also normalized multi-word `match_indices` (`sort_unstable` + `dedup`), guarded localized image titles from stale indices, and prevented synthetic truncation ellipses (`…`) from being highlighted.
+
 ## [2.1.3] - 2026-12-17
 
 ### Added

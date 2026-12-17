@@ -784,7 +784,7 @@ impl Storage {
                 .count()
         };
 
-        // Stage 3: Score & extract Unicode match indices using nucleo-matcher (Smith-Waterman)
+        // Stage 3: Score & extract Unicode grapheme match indices using nucleo-matcher (Smith-Waterman)
         let mut matcher = Matcher::new(Config::DEFAULT);
         let pattern = Pattern::parse(trimmed, CaseMatching::Ignore, Normalization::Smart);
         let mut buf = Vec::new();
@@ -793,26 +793,26 @@ impl Storage {
 
         for mut item in candidates {
             indices.clear();
-            let hay_preview = Utf32Str::new(&item.preview_text, &mut buf);
+            let hay_preview = utf32_grapheme_haystack(&item.preview_text, &mut buf);
             let preview_score = pattern.indices(hay_preview, &mut matcher, &mut indices);
 
             let best_score = if let Some(s) = preview_score {
+                indices.sort_unstable();
+                indices.dedup();
                 item.match_indices = indices.clone();
                 Some(s)
             } else {
                 // Fallback match against bounded text snippet (when present) or source_app
                 let mut alt_score = None;
                 if let Some(ref snippet) = item.text_content {
-                    buf.clear();
-                    let hay_full = Utf32Str::new(snippet, &mut buf);
+                    let hay_full = utf32_grapheme_haystack(snippet, &mut buf);
                     if let Some(s) = pattern.score(hay_full, &mut matcher) {
                         alt_score = Some(s);
                     }
                 }
                 if alt_score.is_none() {
                     if let Some(ref app) = item.source_app {
-                        buf.clear();
-                        let hay_app = Utf32Str::new(app, &mut buf);
+                        let hay_app = utf32_grapheme_haystack(app, &mut buf);
                         if let Some(s) = pattern.score(hay_app, &mut matcher) {
                             alt_score = Some(s / 2);
                         }
@@ -1063,6 +1063,19 @@ fn now_millis() -> i64 {
         .unwrap_or(0)
 }
 
+/// Builds a `Utf32Str` strictly in UAX #29 Extended Grapheme Cluster coordinates.
+/// Unlike `Utf32Str::new`, non-ASCII strings with ASCII base chars + combining marks
+/// (e.g. `cafe\u{0301}`) stay in `Utf32Str::Unicode` instead of falling back to raw UTF-8 bytes.
+fn utf32_grapheme_haystack<'a>(text: &'a str, buf: &'a mut Vec<char>) -> Utf32Str<'a> {
+    if text.is_ascii() {
+        Utf32Str::Ascii(text.as_bytes())
+    } else {
+        buf.clear();
+        buf.extend(nucleo_matcher::chars::graphemes(text));
+        Utf32Str::Unicode(buf.as_slice())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1285,6 +1298,113 @@ mod tests {
         assert_eq!(remaining.items.len(), 2);
         assert!(remaining.items.iter().any(|c| c.pinned && c.preview_text == "pinned_forever_keep_me"));
         assert!(remaining.items.iter().any(|c| !c.pinned && c.preview_text == "fresh_item_keep_me"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_highlight_aligns_on_thai_combining_marks_emoji_and_multiword_queries() {
+        let dir = std::env::temp_dir().join("klip_test_highlight_grapheme");
+        let _ = fs::remove_dir_all(&dir);
+        let store = Storage::open_in_memory(dir.clone()).unwrap();
+
+        let samples = [
+            "| ถ้าได้ promt จาก sharpen แล้วให้ลงมือทำเลย",
+            "ถ้าได้ promt จาก sharpen แล้วให้ลงมือทำเลย",
+            "cafe\u{0301} promt",
+            "👨‍👩‍👧‍👦 ถ้าได้ promt test",
+        ];
+        for s in samples {
+            store.upsert_clip(make_text_clip(s, "Code.exe"), 500).unwrap();
+        }
+
+        // 1. Exact screenshot regression: searching "promt" after Thai combining marks (ถ้, ด้),
+        //    decomposed Latin combining accent (e + U+0301), and ZWJ emoji must highlight ONLY "promt".
+        let res = store
+            .search(&SearchQuery {
+                query: "promt".to_string(),
+                kind: None,
+                pinned_only: false,
+                collection: None,
+                limit: 50,
+            })
+            .unwrap();
+        assert_eq!(res.items.len(), 4);
+        for item in &res.items {
+            let spans = crate::ui::partition_highlight_spans(&item.preview_text, &item.match_indices, false);
+            let highlighted: Vec<&str> = spans
+                .iter()
+                .filter_map(|&(seg, hi)| hi.then_some(seg))
+                .collect();
+            assert_eq!(
+                highlighted,
+                vec!["promt"],
+                "Misaligned highlight for {:?} (indices={:?}, spans={:?})",
+                item.preview_text,
+                item.match_indices,
+                spans
+            );
+            let rejoined: String = spans.iter().map(|&(seg, _)| seg).collect();
+            assert_eq!(rejoined, item.preview_text);
+        }
+
+        // 2. Highlighting Thai words with combining marks keeps base + tone mark in one intact span.
+        let res_thai = store
+            .search(&SearchQuery {
+                query: "ถ้าได้".to_string(),
+                kind: None,
+                pinned_only: false,
+                collection: None,
+                limit: 50,
+            })
+            .unwrap();
+        assert!(!res_thai.items.is_empty());
+        for item in &res_thai.items {
+            let spans = crate::ui::partition_highlight_spans(&item.preview_text, &item.match_indices, false);
+            let highlighted: Vec<&str> = spans
+                .iter()
+                .filter_map(|&(seg, hi)| hi.then_some(seg))
+                .collect();
+            assert_eq!(
+                highlighted,
+                vec!["ถ้าได้"],
+                "Thai grapheme cluster split or drifted for {:?}: spans={:?}",
+                item.preview_text,
+                spans
+            );
+        }
+
+        // 3. Multi-word query in reverse order of appearance must still produce sorted/deduped
+        //    indices so binary_search highlights every matched term.
+        let res_multi = store
+            .search(&SearchQuery {
+                query: "sharpen promt".to_string(),
+                kind: None,
+                pinned_only: false,
+                collection: None,
+                limit: 50,
+            })
+            .unwrap();
+        assert_eq!(res_multi.items.len(), 2);
+        for item in &res_multi.items {
+            assert!(
+                item.match_indices.windows(2).all(|w| w[0] < w[1]),
+                "match_indices must be strictly sorted and deduplicated: {:?}",
+                item.match_indices
+            );
+            let spans = crate::ui::partition_highlight_spans(&item.preview_text, &item.match_indices, false);
+            let highlighted: Vec<&str> = spans
+                .iter()
+                .filter_map(|&(seg, hi)| hi.then_some(seg))
+                .collect();
+            assert_eq!(
+                highlighted,
+                vec!["promt", "sharpen"],
+                "Multi-word highlight failed for {:?}: spans={:?}",
+                item.preview_text,
+                spans
+            );
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

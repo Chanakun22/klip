@@ -265,6 +265,13 @@ pub struct Strings {
     pub tray_pause: &'static str,
     pub tray_resume: &'static str,
     pub tray_quit: &'static str,
+
+    // In-app Updater
+    pub update_downloading: &'static str,
+    pub update_check_btn: &'static str,
+    pub update_checking: &'static str,
+    pub update_up_to_date: &'static str,
+    pub update_failed_prefix: &'static str,
 }
 
 pub const TH: Strings = Strings {
@@ -422,6 +429,12 @@ pub const TH: Strings = Strings {
     tray_pause: "พักการจับคลิปบอร์ดชั่วคราว",
     tray_resume: "เปิดการจับคลิปบอร์ดต่อ",
     tray_quit: "ออกจาก Klip",
+
+    update_downloading: "กำลังอัปเดต...",
+    update_check_btn: "เช็กอัปเดต",
+    update_checking: "กำลังเช็ก...",
+    update_up_to_date: "เป็นเวอร์ชันล่าสุดแล้ว",
+    update_failed_prefix: "อัปเดตไม่สำเร็จ",
 };
 
 pub const EN: Strings = Strings {
@@ -579,6 +592,12 @@ pub const EN: Strings = Strings {
     tray_pause: "Pause Clipboard Capture",
     tray_resume: "Resume Clipboard Capture",
     tray_quit: "Quit Klip",
+
+    update_downloading: "Updating...",
+    update_check_btn: "Check updates",
+    update_checking: "Checking...",
+    update_up_to_date: "You're up to date",
+    update_failed_prefix: "Update failed",
 };
 
 pub fn context_menu_paste_hint(

@@ -16,6 +16,7 @@ use iced::{
 };
 use parking_lot::Mutex;
 use raw_window_handle::RawWindowHandle;
+use unicode_segmentation::UnicodeSegmentation;
 use windows::Win32::Foundation::HWND;
 
 use crate::i18n::{self, Lang};
@@ -25,6 +26,7 @@ use crate::model::{
 use crate::transforms::apply_transform;
 use crate::ui_icons::{self, icon};
 use crate::ui_theme::{self, Palette};
+use crate::updater::{self, ReleaseInfo};
 use crate::win32_overlay::OverlayKey;
 use crate::{
     apply_apple_window_effects, position_window_for_settings, win32_clipboard, win32_hotkey,
@@ -230,7 +232,18 @@ pub enum UiEvent {
     OpenSettings,
     WheelDelta(f32, f32),
     OverlayKey(OverlayKey),
+    UpdateAvailable(ReleaseInfo),
+    UpdateCheckDone(Result<Option<ReleaseInfo>, String>),
+    UpdateInstallFailed(String),
     Quit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UpdateState {
+    Idle,
+    Checking,
+    Available(ReleaseInfo),
+    Installing(ReleaseInfo),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -687,6 +700,8 @@ pub enum Message {
     ResetClearConfirm(u64),
     RefreshMemory,
     SaveSettings,
+    CheckForUpdates,
+    InstallUpdate,
     ImageDecoded(String, Option<iced_image::Handle>),
     ClearToast(u64),
     Noop,
@@ -750,6 +765,7 @@ pub struct KlipIced {
     image_lru: VecDeque<String>,
     image_pending: HashSet<String>,
     image_failed: HashSet<String>,
+    update_state: UpdateState,
 }
 
 /// Non-blocking one-shot delay task (never blocks the iced async executor thread).
@@ -821,6 +837,7 @@ impl KlipIced {
             image_lru: VecDeque::new(),
             image_pending: HashSet::new(),
             image_failed: HashSet::new(),
+            update_state: UpdateState::Idle,
         };
 
         let img_task = app.refresh_list(None);
@@ -1575,6 +1592,36 @@ impl KlipIced {
                     }
                     self.handle_overlay_key(key)
                 }
+                UiEvent::UpdateAvailable(release) => {
+                    if !matches!(self.update_state, UpdateState::Installing(_)) {
+                        self.update_state = UpdateState::Available(release);
+                    }
+                    Task::none()
+                }
+                UiEvent::UpdateCheckDone(res) => match res {
+                    Ok(Some(release)) => {
+                        self.update_state = UpdateState::Available(release);
+                        Task::none()
+                    }
+                    Ok(None) => {
+                        self.update_state = UpdateState::Idle;
+                        self.set_toast(self.lang.strings().update_up_to_date)
+                    }
+                    Err(err) => {
+                        self.update_state = UpdateState::Idle;
+                        self.error = Some(format!("{}: {err}", self.lang.strings().update_failed_prefix));
+                        Task::none()
+                    }
+                },
+                UiEvent::UpdateInstallFailed(err) => {
+                    if let UpdateState::Installing(rel) = self.update_state.clone() {
+                        self.update_state = UpdateState::Available(rel);
+                    } else {
+                        self.update_state = UpdateState::Idle;
+                    }
+                    self.error = Some(format!("{}: {err}", self.lang.strings().update_failed_prefix));
+                    Task::none()
+                }
                 UiEvent::Quit => {
                     self.finalize_pending_undo();
                     iced::exit()
@@ -2098,6 +2145,53 @@ impl KlipIced {
                 let list_task = self.refresh_list(None);
                 let toast_task = self.set_toast(self.lang.strings().toast_settings_saved);
                 Task::batch([list_task, toast_task])
+            }
+            Message::CheckForUpdates => {
+                if matches!(
+                    self.update_state,
+                    UpdateState::Checking | UpdateState::Installing(_)
+                ) {
+                    return Task::none();
+                }
+                self.update_state = UpdateState::Checking;
+                self.error = None;
+                let tx = self.ui_tx.clone();
+                let _ = std::thread::Builder::new()
+                    .name("klip-update-manual-check".into())
+                    .spawn(move || {
+                        let res = updater::check_for_update();
+                        let _ = tx.unbounded_send(UiEvent::UpdateCheckDone(res));
+                    });
+                Task::none()
+            }
+            Message::InstallUpdate => {
+                let release = match &self.update_state {
+                    UpdateState::Available(rel) => rel.clone(),
+                    _ => return Task::none(),
+                };
+                self.update_state = UpdateState::Installing(release.clone());
+                self.error = None;
+                let rt = self.rt.clone();
+                let tx = self.ui_tx.clone();
+                let _ = std::thread::Builder::new()
+                    .name("klip-update-installer".into())
+                    .spawn(move || match updater::download_verify_and_stage_replace(&release) {
+                        Ok(exe_path) => {
+                            // Release single-instance mutex BEFORE launching updated child so it owns the mutex cleanly.
+                            rt.release_single_instance_mutex();
+                            if let Err(e) = std::process::Command::new(&exe_path).spawn() {
+                                let _ = tx.unbounded_send(UiEvent::UpdateInstallFailed(format!(
+                                    "Failed to relaunch updated Klip: {e}"
+                                )));
+                                return;
+                            }
+                            let _ = tx.unbounded_send(UiEvent::Quit);
+                        }
+                        Err(e) => {
+                            let _ = tx.unbounded_send(UiEvent::UpdateInstallFailed(e));
+                        }
+                    });
+                Task::none()
             }
             Message::ImageDecoded(key, handle) => {
                 self.image_pending.remove(&key);
@@ -2666,9 +2760,14 @@ impl KlipIced {
         } else {
             ROW_TITLE_MAX_PX
         };
+        let title_indices: &[u32] = if display_title == item.preview_text {
+            &item.match_indices
+        } else {
+            &[]
+        };
         let title_widget: Element<'a, Message> = build_highlighted_text(
             &display_title,
-            &item.match_indices,
+            title_indices,
             matches!(item.kind, ClipKind::Code | ClipKind::Color),
             max_title_px,
             p,
@@ -2848,20 +2947,52 @@ impl KlipIced {
         .style(ui_theme::icon_btn_style(p, self.settings_open, false))
         .on_press(Message::OpenSettings);
 
-        container(
-            row![
-                fav_btn,
-                v_divider,
-                history_btn,
-                horizontal_space(),
-                settings_btn,
-            ]
+        let mut footer_row = row![fav_btn, v_divider, history_btn, horizontal_space()]
             .spacing(8)
-            .align_y(Alignment::Center),
-        )
-        .padding([8, 14])
-        .width(Length::Fill)
-        .into()
+            .align_y(Alignment::Center);
+
+        match &self.update_state {
+            UpdateState::Available(rel) => {
+                let update_btn = button(
+                    row![
+                        icon(ui_icons::ARROW_UP, 12.5, Color::WHITE),
+                        ui_text(format!("v{}", rel.version))
+                            .font(UI_FONT_SEMIBOLD)
+                            .size(ts.caption)
+                            .line_height(ts.line_height)
+                            .color(Color::WHITE)
+                            .shaping(text::Shaping::Advanced),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                )
+                .padding([5, 9])
+                .style(ui_theme::action_btn_style(p, true, false))
+                .on_press(Message::InstallUpdate);
+                footer_row = footer_row.push(update_btn);
+            }
+            UpdateState::Installing(_) => {
+                let busy_btn = button(
+                    ui_text(s.update_downloading)
+                        .font(UI_FONT_SEMIBOLD)
+                        .size(ts.caption)
+                        .line_height(ts.line_height)
+                        .color(p.accent_text)
+                        .shaping(text::Shaping::Advanced),
+                )
+                .padding([5, 9])
+                .style(ui_theme::action_btn_style(p, false, false));
+                footer_row = footer_row.push(busy_btn);
+            }
+            UpdateState::Idle | UpdateState::Checking => {}
+        }
+
+        footer_row = footer_row.push(settings_btn);
+
+        container(footer_row)
+            .padding([8, 14])
+            .width(Length::Fill)
+            .into()
     }
 
     /// Apple HIG Context Action Menu: progressive disclosure for secondary + destructive actions.
@@ -3810,7 +3941,54 @@ impl KlipIced {
         .width(Length::Fill)
         .style(ui_theme::thin_scrollbar_style(p));
 
+        let version_control: Element<'_, Message> = match &self.update_state {
+            UpdateState::Available(rel) => button(
+                row![
+                    icon(ui_icons::ARROW_UP, 12.0, Color::WHITE),
+                    ui_text(format!("v{}", rel.version))
+                        .font(UI_FONT_SEMIBOLD)
+                        .size(ts.caption)
+                        .line_height(ts.line_height)
+                        .color(Color::WHITE)
+                        .shaping(text::Shaping::Advanced),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .padding([5, 9])
+            .style(ui_theme::action_btn_style(p, true, false))
+            .on_press(Message::InstallUpdate)
+            .into(),
+            UpdateState::Installing(_) => ui_text(s.update_downloading)
+                .font(UI_FONT)
+                .size(ts.caption)
+                .line_height(ts.line_height)
+                .color(p.accent_text)
+                .shaping(text::Shaping::Advanced)
+                .into(),
+            UpdateState::Checking => ui_text(format!("v{} · {}", updater::CURRENT_VERSION, s.update_checking))
+                .font(UI_FONT)
+                .size(ts.caption)
+                .line_height(ts.line_height)
+                .color(p.text_muted)
+                .shaping(text::Shaping::Advanced)
+                .into(),
+            UpdateState::Idle => button(
+                ui_text(format!("v{} · {}", updater::CURRENT_VERSION, s.update_check_btn))
+                    .font(UI_FONT)
+                    .size(ts.caption)
+                    .line_height(ts.line_height)
+                    .color(p.text_secondary)
+                    .shaping(text::Shaping::Advanced),
+            )
+            .padding([5, 8])
+            .style(ui_theme::action_btn_style(p, false, false))
+            .on_press(Message::CheckForUpdates)
+            .into(),
+        };
+
         let footer = row![
+            version_control,
             horizontal_space(),
             button(
                 ui_text(s.settings_cancel)
@@ -4079,10 +4257,27 @@ fn estimate_char_advance_px(c: char, font_size: f32, mono: bool) -> f32 {
 /// Truncates `raw` to fit strictly on a single line within `max_px` at `font_size`, preserving
 /// grapheme-cluster integrity for Thai combining marks and avoiding orphaned leading vowels.
 pub fn truncate_single_line(raw: &str, max_px: f32, font_size: f32, mono: bool) -> String {
-    let normalized: Vec<char> = raw
-        .chars()
-        .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
-        .collect();
+    truncate_single_line_with_flag(raw, max_px, font_size, mono).0
+}
+
+fn truncate_single_line_with_flag(
+    raw: &str,
+    max_px: f32,
+    font_size: f32,
+    mono: bool,
+) -> (String, bool) {
+    let mut normalized: Vec<char> = Vec::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\r' && chars.peek() == Some(&'\n') {
+            chars.next();
+            normalized.push(' ');
+        } else if c == '\n' || c == '\r' || c == '\t' {
+            normalized.push(' ');
+        } else {
+            normalized.push(c);
+        }
+    }
 
     // Group base characters with trailing zero-width combining marks into atomic clusters.
     let mut clusters: Vec<(usize, usize, f32)> = Vec::with_capacity(normalized.len());
@@ -4103,7 +4298,7 @@ pub fn truncate_single_line(raw: &str, max_px: f32, font_size: f32, mono: bool) 
 
     let total_px: f32 = clusters.iter().map(|(_, _, w)| *w).sum();
     if total_px <= max_px {
-        return normalized.into_iter().collect();
+        return (normalized.into_iter().collect(), false);
     }
 
     let ellipsis_px = if mono { 0.62 } else { 0.74 } * font_size;
@@ -4130,7 +4325,50 @@ pub fn truncate_single_line(raw: &str, max_px: f32, font_size: f32, mono: bool) 
     }
     let mut s: String = out.into_iter().collect();
     s.push('…');
-    s
+    (s, true)
+}
+
+/// Partitions `text` into contiguous `(slice, is_highlighted)` runs in UAX #29 Extended Grapheme
+/// Cluster coordinates (matching `nucleo-matcher`'s `Utf32Str` indexing). Never splits a grapheme
+/// cluster across spans and never highlights a synthetic trailing truncation ellipsis.
+pub fn partition_highlight_spans<'a>(
+    text: &'a str,
+    indices: &[u32],
+    truncated: bool,
+) -> Vec<(&'a str, bool)> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    if indices.is_empty() {
+        return vec![(text, false)];
+    }
+
+    let mut spans: Vec<(&'a str, bool)> = Vec::new();
+    let mut run_start: usize = 0;
+    let mut cur_hi: Option<bool> = None;
+    let mut graphemes = text.grapheme_indices(true).enumerate().peekable();
+
+    while let Some((gi, (byte_idx, g))) = graphemes.next() {
+        let is_synthetic_ellipsis = truncated && graphemes.peek().is_none() && g == "…";
+        let is_hi = !is_synthetic_ellipsis && indices.binary_search(&(gi as u32)).is_ok();
+        match cur_hi {
+            None => {
+                run_start = byte_idx;
+                cur_hi = Some(is_hi);
+            }
+            Some(prev_hi) if prev_hi != is_hi => {
+                spans.push((&text[run_start..byte_idx], prev_hi));
+                run_start = byte_idx;
+                cur_hi = Some(is_hi);
+            }
+            Some(_) => {}
+        }
+    }
+
+    if let Some(prev_hi) = cur_hi {
+        spans.push((&text[run_start..], prev_hi));
+    }
+    spans
 }
 
 fn build_highlighted_text<'a>(
@@ -4143,7 +4381,7 @@ fn build_highlighted_text<'a>(
 ) -> Element<'a, Message> {
     let font = if mono { MONO_FONT } else { UI_FONT };
     let size = if mono { ts.code } else { ts.body };
-    let single = truncate_single_line(raw, max_px, size, mono);
+    let (single, truncated) = truncate_single_line_with_flag(raw, max_px, size, mono);
 
     if indices.is_empty() {
         return ui_text(single)
@@ -4156,29 +4394,18 @@ fn build_highlighted_text<'a>(
             .into();
     }
 
-    let mut spans = Vec::new();
-    let mut cur_hi = false;
-    let mut buf = String::new();
-    for (ci, ch) in single.chars().enumerate() {
-        let is_hi = indices.binary_search(&(ci as u32)).is_ok();
-        if is_hi != cur_hi && !buf.is_empty() {
-            let s = std::mem::take(&mut buf);
-            if cur_hi {
-                spans.push(span(s).color(p.accent_text).background(p.accent_soft));
+    let spans = partition_highlight_spans(&single, indices, truncated)
+        .into_iter()
+        .map(|(segment, is_hi)| {
+            if is_hi {
+                span(segment.to_owned())
+                    .color(p.accent_text)
+                    .background(p.accent_soft)
             } else {
-                spans.push(span(s).color(p.text_primary));
+                span(segment.to_owned()).color(p.text_primary)
             }
-        }
-        cur_hi = is_hi;
-        buf.push(ch);
-    }
-    if !buf.is_empty() {
-        if cur_hi {
-            spans.push(span(buf).color(p.accent_text).background(p.accent_soft));
-        } else {
-            spans.push(span(buf).color(p.text_primary));
-        }
-    }
+        })
+        .collect::<Vec<_>>();
 
     rich_text(spans)
         .font(font)
@@ -4803,5 +5030,19 @@ mod tests {
                 notdef.len()
             );
         }
+    }
+
+    #[test]
+    fn partition_highlight_spans_never_highlights_synthetic_truncation_ellipsis() {
+        let raw = "| ถ้าได้ promt จาก sharpen แล้วให้ลงมือทำเลยและข้อความยาวมาก";
+        let (single, truncated) = truncate_single_line_with_flag(raw, 110.0, 14.0, false);
+        assert!(truncated);
+        assert!(single.ends_with('…'));
+
+        // Include every grapheme index through the end of the truncated string
+        let g_count = single.graphemes(true).count() as u32;
+        let all_indices: Vec<u32> = (0..g_count).collect();
+        let spans = partition_highlight_spans(&single, &all_indices, true);
+        assert_eq!(spans.last().copied(), Some(("…", false)));
     }
 }

@@ -6,6 +6,7 @@ pub mod transforms;
 pub mod ui;
 pub mod ui_icons;
 pub mod ui_theme;
+pub mod updater;
 pub mod win32_clipboard;
 pub mod win32_hotkey;
 pub mod win32_overlay;
@@ -24,7 +25,9 @@ use std::time::Instant;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows::core::w;
-use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND, POINT, RECT};
+use windows::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, POINT, RECT,
+};
 use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_TRANSIENTWINDOW,
     DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -55,6 +58,20 @@ pub struct SharedRuntime {
     pub last_foreground_hwnd: Arc<Mutex<isize>>,
     pub last_hotkey_ms: Arc<Mutex<f64>>,
     pub last_search_ms: Arc<Mutex<f64>>,
+    pub single_instance_mutex: Mutex<Option<isize>>,
+}
+
+impl SharedRuntime {
+    /// Releases the single-instance Win32 mutex so a newly updated child process can acquire it immediately.
+    pub fn release_single_instance_mutex(&self) {
+        if let Some(raw) = self.single_instance_mutex.lock().take() {
+            if raw != 0 {
+                unsafe {
+                    let _ = CloseHandle(HANDLE(raw as *mut _));
+                }
+            }
+        }
+    }
 }
 
 pub(crate) struct TrayHandles {
@@ -377,15 +394,16 @@ pub fn run() {
             .join("Klip")
     });
     install_panic_hook(data_dir.clone());
+    updater::cleanup_previous_update();
 
     // Single-instance guard
-    let _single_instance = unsafe {
+    let single_instance_raw = unsafe {
         let handle = CreateMutexW(None, false, w!("Local\\KlipClipboardSingleInstanceMutex"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
             win32_telemetry::notify_existing_instance();
             return;
         }
-        handle
+        handle.ok().map(|h| h.0 as isize)
     };
 
     let settings_path = data_dir.join("settings.json");
@@ -444,9 +462,26 @@ pub fn run() {
         last_foreground_hwnd: Arc::new(Mutex::new(0isize)),
         last_hotkey_ms: Arc::new(Mutex::new(0.0f64)),
         last_search_ms: Arc::new(Mutex::new(0.0f64)),
+        single_instance_mutex: Mutex::new(single_instance_raw),
     });
 
     let (ui_tx, ui_rx) = futures_mpsc::unbounded::<UiEvent>();
+
+    // Silent background update checker (5s startup delay = 0ms startup impact; rechecks every 6h)
+    {
+        let update_tx = ui_tx.clone();
+        let _ = std::thread::Builder::new()
+            .name("klip-update-checker".into())
+            .spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                loop {
+                    if let Ok(Some(release)) = updater::check_for_update() {
+                        let _ = update_tx.unbounded_send(UiEvent::UpdateAvailable(release));
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(6 * 60 * 60));
+                }
+            });
+    }
     let boot_holder = Mutex::new(Some(BootContext {
         rt,
         ui_tx,
