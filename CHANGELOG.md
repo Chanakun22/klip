@@ -5,6 +5,20 @@ All notable changes to **Klip** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.2] - 2026-12-17
+
+### Added
+- **Actionable Empty States**: Added one-click recovery buttons for empty search results (*Clear search*) and empty pinned views (*History*).
+
+### Changed
+- **Fluent 2 Overlay Polish & Focus-Visible Search**: Refined title bar and bottom navigation bar (`Favorites` / `History` / `Settings`), added Stage-2 focus-visible border feedback on the search box, and completed `Pressed`/`Disabled` button states while preserving `tiny-skia` zero-shadow safety.
+- **Hover-Revealed Row Actions**: Decoupled `hovered_index` from `selected_index` with zero-reflow slot reservation — action buttons (`Pin` + `More`) now appear only on mouse hover while pinned items keep a quiet persistent pin indicator.
+- **Dev Launch Script**: Updated `run-klip.ps1` to stop any running `klip.exe` process before overwriting `dist-bin/klip.exe`.
+
+### Fixed
+- **Title-Bar Close Button (`X`)**: Unified `CloseTopOverlay` with `EscapeAction` so clicking `X` on the main overlay always hides the window (even when a search query is present), while preserving single-layer modal dismissal for Context Menu, Quick Look, and Settings.
+- **Thai-Safe Header Truncation & Shaping**: Replaced character-count slicing in Context Menu and Quick Look headers with grapheme-safe width truncation and ensured `Shaping::Advanced` + `line_height` on all Quick Look action buttons.
+
 ## [2.1.1] - 2026-12-17
 
 ### Changed
