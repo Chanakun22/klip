@@ -7,8 +7,18 @@ cargo build --release --manifest-path src-tauri/Cargo.toml
 
 $exe = Join-Path $targetDir "release\klip.exe"
 $outDir = Join-Path $PSScriptRoot "dist-bin"
+$dst = Join-Path $outDir "klip.exe"
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-Copy-Item -Force $exe (Join-Path $outDir "klip.exe")
+
+# Stop any running instance so Windows releases the binary file lock before overwrite
+$running = Get-Process klip -ErrorAction SilentlyContinue
+if ($running) {
+    Write-Host "Stopping running Klip instance(s)..." -ForegroundColor Yellow
+    $running | Stop-Process -Force
+    Start-Sleep -Milliseconds 350
+}
+
+Copy-Item -Force $exe $dst
 
 Write-Host "Launching Klip (Press Win+V or Alt+V)..." -ForegroundColor Green
-Start-Process (Join-Path $outDir "klip.exe")
+Start-Process $dst
