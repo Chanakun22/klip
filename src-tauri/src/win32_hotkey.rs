@@ -27,6 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const WM_KLIP_TOGGLE: u32 = WM_USER + 101;
 const WM_KLIP_ESCAPE: u32 = WM_USER + 102;
+const WM_SET_WIN_V_INTERCEPT: u32 = WM_USER + 103;
 const FALLBACK_HOTKEY_ID: i32 = 0x4B4C;
 const WIN_V_HOTKEY_ID: i32 = 0x4B4D;
 
@@ -38,6 +39,7 @@ static LWIN_DOWN: AtomicBool = AtomicBool::new(false);
 static RWIN_DOWN: AtomicBool = AtomicBool::new(false);
 static LWIN_DOWN_AT_MS: AtomicU64 = AtomicU64::new(0);
 static RWIN_DOWN_AT_MS: AtomicU64 = AtomicU64::new(0);
+static WIN_V_HELD: AtomicBool = AtomicBool::new(false);
 static SWALLOW_V_UP_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
 static HOOK_EVENT_COUNT: AtomicU64 = AtomicU64::new(0);
 static HOTKEY_EVENT_COUNT: AtomicU64 = AtomicU64::new(0);
@@ -211,6 +213,17 @@ static ESCAPE_CB: parking_lot::Mutex<Option<EscapeCallback>> = parking_lot::Mute
 
 pub fn set_intercept_win_v(enabled: bool) {
     INTERCEPT_WIN_V.store(enabled, Ordering::SeqCst);
+    let tid = HOOK_THREAD_ID.load(Ordering::SeqCst);
+    if tid != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(
+                tid,
+                WM_SET_WIN_V_INTERCEPT,
+                WPARAM(usize::from(enabled)),
+                LPARAM(0),
+            );
+        }
+    }
 }
 
 pub fn status() -> (bool, bool) {
@@ -248,21 +261,26 @@ pub fn start_hotkey_listener(
             let reg_ok = reg_res.is_ok();
             FALLBACK_HOTKEY_ACTIVE.store(reg_ok, Ordering::SeqCst);
 
-            // 2. Try direct RegisterHotKey(Win+V) first (works even over Elevated/UIPI windows once Explorer releases Win+V)
-            let reg_win_v_res = RegisterHotKey(
-                HWND(std::ptr::null_mut()),
-                WIN_V_HOTKEY_ID,
-                HOT_KEY_MODIFIERS(MOD_WIN.0 | MOD_NOREPEAT.0),
-                VK_V.0 as u32,
-            );
-            let reg_win_v_ok = reg_win_v_res.is_ok();
+            // 2. Try direct RegisterHotKey(Win+V) first when Win+V interception is enabled
+            let (mut reg_win_v_ok, mut reg_win_v_err) = if INTERCEPT_WIN_V.load(Ordering::SeqCst) {
+                let res = RegisterHotKey(
+                    HWND(std::ptr::null_mut()),
+                    WIN_V_HOTKEY_ID,
+                    HOT_KEY_MODIFIERS(MOD_WIN.0 | MOD_NOREPEAT.0),
+                    VK_V.0 as u32,
+                );
+                (res.is_ok(), res.err())
+            } else {
+                (false, None)
+            };
 
-            // 3. Fall back to WH_KEYBOARD_LL only if Explorer still holds Win+V
-            let (hook, hook_err) = if reg_win_v_ok {
+            // 3. Fall back to WH_KEYBOARD_LL only if Win+V interception is enabled and Explorer holds Win+V
+            let (mut hook, hook_err) = if !INTERCEPT_WIN_V.load(Ordering::SeqCst) || reg_win_v_ok {
                 (None, None)
             } else {
                 let hmod = GetModuleHandleW(None).unwrap_or_default();
-                let hook_res = SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), hmod, 0);
+                let hook_res =
+                    SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), hmod, 0);
                 let h: Option<HHOOK> = hook_res.as_ref().ok().copied();
                 (h, hook_res.err())
             };
@@ -271,7 +289,7 @@ pub fn start_hotkey_listener(
             trace_log(format!(
                 "STARTUP tid={tid} self_elevated={} reg_alt_v={reg_ok} reg_win_v={reg_win_v_ok} reg_win_v_err={:?} hook_ok={} hook_err={:?} intercept_win_v={}",
                 self_elevated(),
-                reg_win_v_res.err(),
+                reg_win_v_err.take(),
                 hook.is_some(),
                 hook_err,
                 INTERCEPT_WIN_V.load(Ordering::SeqCst)
@@ -318,6 +336,40 @@ pub fn start_hotkey_listener(
                     trace_log("PUMP WM_KLIP_ESCAPE(NoActivate)".to_string());
                     if let Some(cb) = ESCAPE_CB.lock().clone() {
                         cb();
+                    }
+                } else if msg.message == WM_SET_WIN_V_INTERCEPT {
+                    let want = msg.wParam.0 != 0;
+                    if want {
+                        if !reg_win_v_ok && hook.is_none() {
+                            reg_win_v_ok = RegisterHotKey(
+                                HWND(std::ptr::null_mut()),
+                                WIN_V_HOTKEY_ID,
+                                HOT_KEY_MODIFIERS(MOD_WIN.0 | MOD_NOREPEAT.0),
+                                VK_V.0 as u32,
+                            )
+                            .is_ok();
+                            if !reg_win_v_ok {
+                                let hmod = GetModuleHandleW(None).unwrap_or_default();
+                                hook = SetWindowsHookExW(
+                                    WH_KEYBOARD_LL,
+                                    Some(low_level_keyboard_proc),
+                                    hmod,
+                                    0,
+                                )
+                                .ok();
+                            }
+                        }
+                        WIN_V_HOOK_ACTIVE.store(reg_win_v_ok || hook.is_some(), Ordering::SeqCst);
+                    } else {
+                        if reg_win_v_ok {
+                            let _ = UnregisterHotKey(HWND(std::ptr::null_mut()), WIN_V_HOTKEY_ID);
+                            reg_win_v_ok = false;
+                        }
+                        if let Some(h) = hook.take() {
+                            let _ = UnhookWindowsHookEx(h);
+                        }
+                        WIN_V_HELD.store(false, Ordering::Relaxed);
+                        WIN_V_HOOK_ACTIVE.store(false, Ordering::SeqCst);
                     }
                 } else {
                     let _ = TranslateMessage(&msg);
@@ -370,11 +422,15 @@ unsafe extern "system" fn low_level_keyboard_proc(
             LWIN_DOWN.store(is_down, Ordering::Relaxed);
             if is_down {
                 LWIN_DOWN_AT_MS.store(ts, Ordering::Relaxed);
+            } else {
+                WIN_V_HELD.store(false, Ordering::Relaxed);
             }
         } else if kb.vkCode == VK_RWIN.0 as u32 {
             RWIN_DOWN.store(is_down, Ordering::Relaxed);
             if is_down {
                 RWIN_DOWN_AT_MS.store(ts, Ordering::Relaxed);
+            } else {
+                WIN_V_HELD.store(false, Ordering::Relaxed);
             }
         } else if kb.vkCode == VK_V.0 as u32 && INTERCEPT_WIN_V.load(Ordering::Relaxed) {
             if is_down {
@@ -400,6 +456,10 @@ unsafe extern "system" fn low_level_keyboard_proc(
 
                 if win_down && !async_ctrl && !async_alt {
                     SWALLOW_V_UP_UNTIL_MS.store(ts.saturating_add(500), Ordering::Relaxed);
+                    // Suppress OS key auto-repeat while Win+V is held down (matches MOD_NOREPEAT)
+                    if WIN_V_HELD.swap(true, Ordering::Relaxed) {
+                        return LRESULT(1);
+                    }
                     let tid = HOOK_THREAD_ID.load(Ordering::Relaxed);
                     let post_ok = if tid != 0 {
                         PostThreadMessageW(tid, WM_KLIP_TOGGLE, WPARAM(0), LPARAM(0)).is_ok()
@@ -414,6 +474,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
                     return LRESULT(1);
                 }
             } else if is_up {
+                WIN_V_HELD.store(false, Ordering::Relaxed);
                 let until = SWALLOW_V_UP_UNTIL_MS.swap(0, Ordering::Relaxed);
                 if until > ts {
                     trace_log(format!(

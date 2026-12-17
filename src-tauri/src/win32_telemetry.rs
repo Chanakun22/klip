@@ -344,7 +344,7 @@ pub fn init_taskbar_anchor(
                 }
 
                 let mut msg = MSG::default();
-                while GetMessageW(&mut msg, None, 0, 0).into() {
+                while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
@@ -538,17 +538,23 @@ pub fn is_autostart_enabled() -> bool {
 /// Registers or removes Klip from per-user Windows Startup (`HKCU\...\Run`).
 /// Uses `--autostart` so Windows sign-in launches silently into the System Tray.
 pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
+    let exe_cmd_bytes = if enabled {
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("Failed to resolve klip.exe path: {e}"))?;
+        let cmd = format_autostart_command(&exe);
+        let wide: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
+        Some(wide)
+    } else {
+        None
+    };
+
     unsafe {
         let mut hkey = HKEY::default();
         RegOpenKeyExW(HKEY_CURRENT_USER, RUN_SUBKEY, 0, KEY_SET_VALUE, &mut hkey)
             .ok()
             .map_err(|e| format!("Failed to open Startup registry key: {e}"))?;
 
-        let result = if enabled {
-            let exe = std::env::current_exe()
-                .map_err(|e| format!("Failed to resolve klip.exe path: {e}"))?;
-            let cmd = format_autostart_command(&exe);
-            let wide: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
+        let result = if let Some(ref wide) = exe_cmd_bytes {
             let bytes: &[u8] = std::slice::from_raw_parts(
                 wide.as_ptr() as *const u8,
                 wide.len() * std::mem::size_of::<u16>(),

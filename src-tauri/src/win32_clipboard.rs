@@ -12,7 +12,9 @@ use std::thread;
 use std::time::Duration;
 
 use windows::core::w;
-use windows::Win32::Foundation::{GetLastError, BOOL, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{
+    GetLastError, GlobalFree, BOOL, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, WPARAM,
+};
 use windows::Win32::Graphics::Gdi::BITMAPINFOHEADER;
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::DataExchange::{
@@ -22,7 +24,9 @@ use windows::Win32::System::DataExchange::{
     RemoveClipboardFormatListener, SetClipboardData,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Memory::{
+    GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+};
 use windows::Win32::System::Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken,
@@ -91,7 +95,7 @@ pub fn start_clipboard_listener(ctx: Arc<ClipboardContext>) {
             let _ = AddClipboardFormatListener(hwnd);
 
             let mut msg = MSG::default();
-            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -157,6 +161,14 @@ unsafe fn handle_clipboard_update() {
         thread::sleep(Duration::from_millis(12 * (attempt + 1)));
     }
     if !opened {
+        return;
+    }
+
+    // Re-check self-paste sequence number after acquiring OpenClipboard to close TOCTOU window
+    let seq_after_open = GetClipboardSequenceNumber();
+    let ignored_after_open = SELF_PASTE_SEQ.load(Ordering::SeqCst);
+    if ignored_after_open != 0 && seq_after_open == ignored_after_open {
+        let _ = CloseClipboard();
         return;
     }
 
@@ -871,16 +883,23 @@ unsafe fn set_hdrop_locked(paths: &[&str]) -> Result<(), String> {
 }
 
 unsafe fn set_raw_bytes_locked(format: u32, bytes: &[u8]) -> Result<(), String> {
+    if bytes.is_empty() {
+        return Err("Refusing to write empty clipboard buffer".to_string());
+    }
     let hglobal = GlobalAlloc(GMEM_MOVEABLE, bytes.len())
         .map_err(|e| format!("GlobalAlloc failed: {e}"))?;
     let ptr = GlobalLock(hglobal) as *mut u8;
     if ptr.is_null() {
-        return Err(format!("GlobalLock failed: {:?}", GetLastError()));
+        let err = GetLastError();
+        let _ = GlobalFree(hglobal);
+        return Err(format!("GlobalLock failed: {err:?}"));
     }
     std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
     let _ = GlobalUnlock(hglobal);
-    SetClipboardData(format, HANDLE(hglobal.0))
-        .map_err(|e| format!("SetClipboardData failed: {e}"))?;
+    if let Err(e) = SetClipboardData(format, HANDLE(hglobal.0)) {
+        let _ = GlobalFree(hglobal);
+        return Err(format!("SetClipboardData failed: {e}"));
+    }
     Ok(())
 }
 
@@ -920,11 +939,23 @@ pub fn focus_and_send_paste(target_hwnd: isize, was_active_mode: bool) -> PasteR
         } else {
             // Stage-2 active mode fallback: restore foreground to target and verify before SendInput.
             let _ = SetForegroundWindow(hwnd);
+            let mut focused = false;
             for _ in 0..10 {
                 if GetForegroundWindow().0 as isize == target_hwnd {
+                    focused = true;
                     break;
                 }
                 thread::sleep(Duration::from_millis(8));
+            }
+            if !focused {
+                return PasteResult {
+                    pasted: false,
+                    uipi_blocked: false,
+                    message: Some(
+                        "คัดลอกแล้ว — ไม่สามารถสลับโฟกัสกลับหน้าต่างปลายทางได้ กรุณากด Ctrl+V เอง"
+                            .to_string(),
+                    ),
+                };
             }
             thread::sleep(Duration::from_millis(12));
         }
@@ -992,7 +1023,9 @@ unsafe fn is_target_elevated_above_us(target: HWND) -> bool {
 
     match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
         Ok(h) => {
-            let elevated = is_process_elevated(h).unwrap_or(false);
+            // From Medium IL, OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION) succeeds on High IL
+            // processes, but OpenProcessToken(TOKEN_QUERY) fails with ERROR_ACCESS_DENIED (None).
+            let elevated = is_process_elevated(h).unwrap_or(true);
             let _ = windows::Win32::Foundation::CloseHandle(h);
             elevated
         }

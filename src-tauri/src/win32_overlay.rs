@@ -19,7 +19,7 @@ use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, CallNextHookEx, DispatchMessageW, EnumChildWindows, GetAncestor,
     GetClassNameW, GetClientRect, GetForegroundWindow, GetGUIThreadInfo, GetMessageW,
-    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, PeekMessageW, PostMessageW,
+    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindow, PeekMessageW, PostMessageW,
     PostThreadMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
     SetWindowsHookExW, ShowWindow, SystemParametersInfoW, TranslateMessage, UnhookWindowsHookEx,
     WindowFromPoint, EVENT_SYSTEM_FOREGROUND, GA_ROOT, GUITHREADINFO, GWL_EXSTYLE, GWL_STYLE,
@@ -364,9 +364,12 @@ pub fn resolve_paste_target_hwnd(current_fg: isize) -> isize {
         }
     }
     let cached = LAST_EXTERNAL_APP_HWND.load(Ordering::SeqCst);
-    if cached != 0 {
+    if cached != 0 && unsafe { IsWindow(HWND(cached as *mut std::ffi::c_void)).as_bool() } {
         cached
     } else {
+        if cached != 0 {
+            LAST_EXTERNAL_APP_HWND.store(0, Ordering::SeqCst);
+        }
         current_fg
     }
 }
@@ -781,7 +784,7 @@ pub fn start_dismiss_watcher(on_dismiss: DismissCallback) {
             ));
 
             let mut msg = MSG::default();
-            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                 if msg.message == WM_SET_MOUSE_HOOK {
                     let want = msg.wParam.0 != 0;
                     if want && mouse_hook.is_none() {
