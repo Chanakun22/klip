@@ -8,21 +8,14 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   release-windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Install frontend dependencies
-        run: npm ci
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -32,13 +25,65 @@ jobs:
         with:
           workspaces: src-tauri -> target
 
-      - name: Build and publish Windows NSIS installer
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Run verification tests
+        run: |
+          cargo test --manifest-path src-tauri/Cargo.toml --lib
+          cargo test --manifest-path src-tauri/Cargo.toml --test interaction_and_contract
+          cargo test --manifest-path src-tauri/Cargo.toml --test font_and_i18n
+
+      - name: Build native release binary
+        run: cargo build --release --manifest-path src-tauri/Cargo.toml
+
+      - name: Package portable zip and SHA-256 checksums
+        id: pkg
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "v2.1.0" }
+          $ver = $tag.TrimStart("v")
+          $outDir = "release-artifacts"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          $exeSrc = "src-tauri/target/release/klip.exe"
+          $exeOut = Join-Path $outDir "klip.exe"
+          $zipOut = Join-Path $outDir "klip-$tag-windows-x64.zip"
+
+          Copy-Item -Force $exeSrc $exeOut
+          Compress-Archive -Path $exeOut, "LICENSE", "README.md" -DestinationPath $zipOut -Force
+
+          $hashes = @(
+            (Get-FileHash $exeOut -Algorithm SHA256),
+            (Get-FileHash $zipOut -Algorithm SHA256)
+          ) | ForEach-Object {
+            "$($_.Hash.ToLower())  $(Split-Path -Leaf $_.Path)"
+          }
+          $hashes | Set-Content -Encoding ascii (Join-Path $outDir "SHA256SUMS.txt")
+
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "ver=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Generate artifact build provenance attestation
+        uses: actions/attest-build-provenance@v2
         with:
-          tagName: v__VERSION__
-          releaseName: "Klip v__VERSION__"
-          releaseBody: "ติดตั้งได้ทันทีด้วย `Klip___VERSION___x64-setup.exe` (ไม่ต้องใช้สิทธิ์ Administrator และรองรับการติดตั้ง WebView2 อัตโนมัติ)\n\nดูรายละเอียดทั้งหมดใน [CHANGELOG.md](https://github.com/Chanakun22/klip/blob/main/CHANGELOG.md)"
-          releaseDraft: false
-          prerelease: false
+          subject-path: |
+            release-artifacts/klip.exe
+            release-artifacts/klip-*-windows-x64.zip
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.pkg.outputs.tag }}
+          name: "Klip ${{ steps.pkg.outputs.tag }}"
+          generate_release_notes: true
+          body: |
+            Native Rust Windows 10/11 portable build (zero WebView2, ~7 MB).
+
+            ### Download
+            - **`klip-${{ steps.pkg.outputs.tag }}-windows-x64.zip`** — Portable archive (`klip.exe` + `README.md` + `LICENSE`)
+            - **`klip.exe`** — Standalone executable (no installer or admin rights required)
+            - **`SHA256SUMS.txt`** — SHA-256 verification checksums
+
+            See [CHANGELOG.md](https://github.com/Chanakun22/klip/blob/main/CHANGELOG.md) for full details.
+          files: |
+            release-artifacts/klip.exe
+            release-artifacts/klip-*-windows-x64.zip
+            release-artifacts/SHA256SUMS.txt

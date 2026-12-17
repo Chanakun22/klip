@@ -1,0 +1,18 @@
+name: Feature Request
+description: Suggest an idea or improvement for Klip
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow or pain point does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: How should it behave while keeping Klip fast and lightweight?
+    validations:
+      required: true
