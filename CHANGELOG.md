@@ -5,6 +5,15 @@ All notable changes to **Klip** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.1] - 2026-12-17
+
+### Changed
+- **Compact Single-Line Clip Cards**: Enforced uniform single-line titles (`50px` row height at Medium scale, `4px` inter-row spacing) with tighter vertical padding, `1px` crisp hairline borders, `24px` kind icons, and `32px` image thumbnails — increasing visible items per viewport from ~4.7 to ~7 with O(1) drift-free scroll offsets.
+- **Overlay Visual Polish**: Elevated card surfaces, standalone filter pill chips, and a sunken search bar for cleaner visual hierarchy in both light and dark modes.
+
+### Fixed
+- **Thai-Safe Width-Aware Truncation**: Replaced fixed 68-char preview truncation with advance-width budgeting and `Wrapping::None` on both plain and highlighted search text, preventing orphaned Thai combining marks and dangling leading vowels (`เ แ โ ใ ไ`) before `…`, verified against `cosmic-text` shaping across Small/Medium/Large font scales.
+
 ## [2.1.0] - 2026-12-17
 
 ### Added
