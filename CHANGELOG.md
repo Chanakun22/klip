@@ -5,6 +5,22 @@ All notable changes to **Klip** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-17
+
+### Added
+- **Native Rust UI (`iced 0.13` + `tiny-skia` + `cosmic-text`)**: Replaced Tauri + WebView2 with a pure native Windows 10/11 binary (~7.2 MB standalone, zero WebView2 runtime, ultra-low RAM footprint).
+- **Multi-language UI (`i18n`)**: Full Thai and English localization across the main overlay, context menu, Quick Look, Settings, toasts, relative timestamps, and System Tray menu — defaults to **Windows Display Language** via `GetUserPreferredUILanguages(MUI_LANGUAGE_NAME)` with RFC 4647 BCP 47 lookup and live language switching.
+- **Font Size Setting (`Small` / `Medium` / `Large`)**: Unified semantic `TypeScale` with proportional row heights, scroll-offset coupling, and safe Thai diacritic line-height clearance (`1.32`).
+- **Context Action Menu & Undoable Delete**: Right-click menu with contextual descriptions and 5-second `Ctrl+Z` undo banner preserving image blobs during the undo window.
+- **Native App Icon & GitHub Release Pipeline**: Multi-resolution Windows `.ico` (`16/24/32/48/256px`), updated System Tray icon, `SHA256SUMS.txt` checksums, and GitHub Build Provenance Attestations.
+
+### Fixed
+- **Thai Semibold Fallback Bug**: Resolved `cosmic-text` weight-600 fallback to `Angsana New` (which shrank active Thai filter tabs by ~24%) by switching emphasized UI text to `Weight::Bold`, aligning cleanly with `Leelawadee UI Bold` across all weights with zero `.notdef` glyphs.
+- **Settings & Overlay Stability**: Dedicated full-window Settings view, fixed `tiny-skia` partial-damage shadow stacking, and hover-wheel forwarding in `WS_EX_NOACTIVATE` mode.
+
+### Removed
+- Removed legacy v1 Tauri / React / WebView2 frontend and Node.js build dependency.
+
 ## [1.0.0] - 2026-12-17
 
 ### Added
@@ -14,15 +30,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Privacy guards respecting Windows `ExcludeClipboardContentFromMonitorProcessing` and `CanIncludeInClipboardHistory`, plus customizable excluded apps.
 - Quick Look preview sheet with JSON formatting and URL UTM-tracking stripper.
 - Per-user Windows Startup (`HKCU\...\Run` with `--autostart`) and configurable unpinned history retention (24h / 7d / 30d / Never).
-- Per-user Windows NSIS installer (`Klip_1.0.0_x64-setup.exe`) with embedded WebView2 bootstrapper (no Administrator UAC required).
 - System Tray menu with direct Settings access, pause/resume toggle, and live process-tree RAM telemetry.
-
-### Performance
-- Dynamic `WH_MOUSE_LL` hook lifecycle (installed only while overlay is visible; 0% idle mouse CPU overhead).
-- Suppressed hidden WebView2 `clipboard-updated` IPC wakeups on `Ctrl+C`.
-- Release builds disable background trace logging unless `KLIP_TRACE=1` is set.
-- Removed CPU-bound CSS `backdrop-filter` under `--disable-gpu` mode for smooth low-spec rendering.
-
-### Accessibility & UX
-- WCAG 2.1 AA contrast tokens, WAI-ARIA `listbox`/`tablist`/`dialog`/`switch` semantics, `aria-live` toasts, and `Home`/`End` keyboard navigation.
-- Clear paused-capture status banner with 1-click resume.

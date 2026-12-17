@@ -1,54 +1,88 @@
-# Klip — High-Speed Windows Clipboard Manager
+<div align="center">
+
+<img src="src-tauri/icons/icon.png" alt="Klip Icon" width="88" height="88" />
+
+# Klip
+
+**Ultra-fast, privacy-first native Rust clipboard manager for Windows 10 & 11.**
+
+Zero WebView2 · ~7 MB standalone binary · Instant Thai & English fuzzy search
 
 [![CI](https://github.com/Chanakun22/klip/actions/workflows/ci.yml/badge.svg)](https://github.com/Chanakun22/klip/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/Chanakun22/klip?label=Download)](https://github.com/Chanakun22/klip/releases/latest)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/Chanakun22/klip?label=Download&color=0A84FF)](https://github.com/Chanakun22/klip/releases/latest)
+[![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?logo=windows&logoColor=white)](https://github.com/Chanakun22/klip/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-โปรแกรมจัดการประวัติคลิปบอร์ดสำหรับ Windows 10/11 ที่ออกแบบให้เบา เร็ว ประหยัด RAM/CPU และใช้งานง่ายทั้งเมาส์และคีย์บอร์ด
+[**English**](README.md) · [**ภาษาไทย**](README.th.md) · [**Changelog**](CHANGELOG.md)
 
-## จุดเด่นหลัก
+<br />
 
-- **เปิดใช้งานทันทีด้วย `Win+V` (หรือ `Alt+V`)**: แทนที่หน้าต่างประวัติคลิปบอร์ดของ Windows โดยไม่แย่งโฟกัสจากโปรแกรมที่กำลังพิมพ์อยู่
-- **รองรับข้อมูลครบทุกประเภท**: ข้อความ, โค้ด, ลิงก์, โค้ดสี (แสดงจุดสี), รูปภาพ/ภาพแคปหน้าจอ และไฟล์ (CF_HDROP)
-- **ค้นหาภาษาไทยและอังกฤษแบบ Instant Fuzzy Search**: ใช้ SQLite FTS5 Trigram + `nucleo-matcher` ค้นหาในระดับมิลลิวินาที
-- **ความเป็นส่วนตัวสูง**: ข้ามรหัสผ่านและแอปจัดการรหัสผ่าน (1Password, Bitwarden, KeePass, Dashlane, LastPass) ให้อัตโนมัติ และตั้งค่าแอปยกเว้นเพิ่มได้
-- **ปักหมุดและตั้งระยะเวลาเก็บประวัติ**: ปักหมุดรายการที่ใช้บ่อยไม่ให้ถูกลบ และเลือกอายุประวัติอัตโนมัติ (24 ชม. / 7 วัน / 30 วัน / ไม่หมดอายุ)
-- **ประหยัดทรัพยากรสำหรับเครื่องสเปคต่ำ**: ปิด GPU process ที่ไม่จำเป็น, ลดระดับการใช้ RAM ของ WebView2 เมื่อซ่อนหน้าต่าง, ไม่ปลุก UI เมื่อคัดลอกขณะซ่อน และถอด Global Mouse Hook เมื่อไม่แสดงหน้าต่าง
+<img src="docs/assets/social-preview.png" alt="Klip Preview" width="820" />
 
-## การติดตั้งสำหรับผู้ใช้ทั่วไป
+</div>
 
-1. ดาวน์โหลดไฟล์ติดตั้ง **`Klip_1.0.0_x64-setup.exe`** จากหน้า [GitHub Releases](https://github.com/Chanakun22/klip/releases/latest)
-2. ดับเบิลคลิกติดตั้งได้ทันทีโดย **ไม่ต้องใช้สิทธิ์ Administrator** (Per-user install) และรองรับการติดตั้ง Microsoft Edge WebView2 อัตโนมัติหากเครื่องยังไม่มี
-3. หลังติดตั้งเสร็จ เปิด Klip จาก Start Menu — หน้าต่างจะปรากฏขึ้นครั้งแรก และเปิดใช้งานอัตโนมัติทุกครั้งที่เข้า Windows (ปรับปิดได้ใน **ตั้งค่า**)
+---
 
-## คีย์ลัดและการใช้งานพื้นฐาน
+## Why Klip?
 
-| การกระทำ | วิธีใช้งาน |
+- **Instant `Win+V` Overlay (Zero Focus Steal):** Uses a native `WS_EX_NOACTIVATE` Win32 overlay with Windows 11 Mica/Acrylic rounded corners — opens right where you work without stealing focus from your editor or browser.
+- **100% Native Rust (Zero WebView2):** Built with `iced 0.13` + `tiny-skia` + `cosmic-text`. No Electron, no Edge WebView2 processes, minimal idle RAM and CPU.
+- **Rich Clipboard Types:** Automatically classifies **Text**, **Code**, **Links**, **Color Swatches** (`#HEX` / `rgb()`), **Images / Screenshots**, and **Files (`CF_HDROP`)** with rounded thumbnails.
+- **Millisecond Thai & English Fuzzy Search:** Powered by SQLite FTS5 trigram indexing + in-memory `HotCache` + `nucleo-matcher`.
+- **Smart Transforms & Quick Look:** Press `Space` to inspect full content, pretty-print JSON, strip tracking parameters (`?utm_*`), or paste as plain text (`Shift+Enter`).
+- **Privacy First:** Respects Windows privacy clipboard formats and automatically ignores password managers (`1Password`, `Bitwarden`, `KeePass`, `KeePassXC`, `Dashlane`, `LastPass`). 100% local storage, zero telemetry.
+- **Customizable UI:** System-following **Dark / Light** theme, **Small / Medium / Large** font scale, and **Thai / English** UI (defaults to your Windows Display Language automatically).
+
+---
+
+## Quick Start
+
+1. Download **`klip-v2.1.0-windows-x64.zip`** (or standalone **`klip.exe`**) from [**GitHub Releases**](https://github.com/Chanakun22/klip/releases/latest).
+2. Run `klip.exe` — no installer or Administrator rights required.
+3. Press **`Win+V`** (or **`Alt+V`**) anywhere to open Klip.
+
+> **Verify download integrity:** Every release includes `SHA256SUMS.txt` and GitHub Build Provenance Attestations (`gh attestation verify klip.exe --owner Chanakun22`).
+
+---
+
+## Keyboard Shortcuts
+
+| Action | Shortcut / Gesture |
 | :--- | :--- |
-| เปิด / ปิด Klip | `Win+V` หรือ `Alt+V` (หรือคลิกไอคอนใน System Tray) |
-| วางรายการทันที | คลิกที่รายการ หรือกด `Enter` |
-| วางแบบข้อความล้วน (Plain Text) | `Shift+คลิก` หรือ `Shift+Enter` |
-| ดูตัวอย่างเต็ม / แปลง JSON / ล้าง UTM | คลิกขวาที่รายการ หรือกด `Space` |
-| ปักหมุด / ถอดหมุด | กดไอคอนหมุด หรือ `Ctrl+P` |
-| ลบรายการ | กดไอคอนถังขยะ หรือ `Delete` |
-| เปิดหน้าตั้งค่า | กดไอคอนเฟือง, `Ctrl+,` หรือคลิกขวาที่ไอคอน System Tray → ตั้งค่า |
-| ปิดหน้าต่าง | `Esc` หรือคลิกพื้นที่ด้านนอก |
+| Open / Close Klip | `Win+V` or `Alt+V` (or click System Tray icon) |
+| Paste immediately | Click item or press `Enter` |
+| Paste as Plain Text | `Shift+Click` or `Shift+Enter` |
+| Quick Look preview | `Space` |
+| Context menu (Copy only / JSON / Strip UTM) | Right-click item |
+| Pin / Unpin item | Pin icon or `Ctrl+P` |
+| Delete item (5s Undo) | `Delete`, then `Ctrl+Z` to undo |
+| Focus search bar | `Ctrl+F` (or just start typing) |
+| Open Settings | Gear icon, `Ctrl+,`, or Tray → Settings |
+| Close overlay / modal | `Esc` or click outside |
 
-## การ Build ตัวติดตั้งสำหรับนักพัฒนา
+---
 
-ข้อกำหนด: Node.js 20+, Rust (stable MSVC toolchain), Windows 10/11
+## Build from Source
+
+**Requirements:** Windows 10/11 (x64) and [Rust stable toolchain](https://rustup.rs/) (MSVC).
 
 ```powershell
-npm install
-npm run build:installer
+# Build release binary and launch Klip
+.\run-klip.ps1
+
+# Or build manually
+cargo build --release --manifest-path src-tauri/Cargo.toml
 ```
 
-ไฟล์ติดตั้ง NSIS (`Klip_1.0.0_x64-setup.exe`) จะถูกสร้างไว้ที่:
-`src-tauri/target/release/bundle/nsis/` (หรือ `$env:CARGO_TARGET_DIR\release\bundle\nsis\` หากตั้งค่า `CARGO_TARGET_DIR`)
-
-## การทดสอบ
+### Run Tests & Lints
 
 ```powershell
-npm run build
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).
