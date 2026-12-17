@@ -336,7 +336,43 @@ pub(crate) fn build_tray(
     })
 }
 
+/// Appends a single timestamped line to `%LOCALAPPDATA%\Klip\startup.log` (bounded at 32 KB)
+/// so errors/panics under `#![windows_subsystem = "windows"]` are never lost silently.
+pub(crate) fn append_startup_log(data_dir: &std::path::Path, msg: &str) {
+    use std::io::Write;
+    let _ = fs::create_dir_all(data_dir);
+    let log_path = data_dir.join("startup.log");
+    let truncate = fs::metadata(&log_path)
+        .map(|m| m.len() > 32 * 1024)
+        .unwrap_or(false);
+    let mut opts = fs::OpenOptions::new();
+    opts.create(true).write(true);
+    if truncate {
+        opts.truncate(true);
+    } else {
+        opts.append(true);
+    }
+    if let Ok(mut file) = opts.open(&log_path) {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(file, "[{secs}] {msg}");
+    }
+}
+
+fn install_panic_hook(data_dir: PathBuf) {
+    std::panic::set_hook(Box::new(move |info| {
+        append_startup_log(&data_dir, &format!("PANIC: {info}"));
+    }));
+}
+
 pub fn run() {
+    let data_dir = dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Klip");
+    install_panic_hook(data_dir.clone());
+
     // Single-instance guard
     let _single_instance = unsafe {
         let handle = CreateMutexW(None, false, w!("Local\\KlipClipboardSingleInstanceMutex"));
@@ -347,24 +383,25 @@ pub fn run() {
         handle
     };
 
-    let data_dir = dirs::data_local_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("Klip");
     let settings_path = data_dir.join("settings.json");
     let first_run = !settings_path.exists();
     let mut initial_settings = load_settings(&settings_path);
-    if first_run {
-        if initial_settings.launch_at_startup {
-            let _ = win32_telemetry::set_autostart_enabled(true);
+    let desired_autostart = initial_settings.launch_at_startup;
+    match win32_telemetry::reconcile_autostart(desired_autostart) {
+        Ok(effective) => {
+            initial_settings.launch_at_startup = effective;
         }
+        Err(e) => {
+            append_startup_log(&data_dir, &format!("autostart reconcile failed: {e}"));
+        }
+    }
+    if first_run || initial_settings.launch_at_startup != desired_autostart {
         if let Some(parent) = settings_path.parent() {
             let _ = fs::create_dir_all(parent);
         }
         if let Ok(raw) = serde_json::to_string_pretty(&initial_settings) {
             let _ = fs::write(&settings_path, raw);
         }
-    } else {
-        initial_settings.launch_at_startup = win32_telemetry::is_autostart_enabled();
     }
     let is_autostart = std::env::args().any(|a| a == "--autostart");
 
@@ -414,7 +451,9 @@ pub fn run() {
         .subscription(KlipIced::subscription)
         .theme(KlipIced::theme)
         .style(KlipIced::style)
-        .default_font(Font::with_name("Segoe UI"))
+        .font(ui::UI_FONT_REGULAR_BYTES)
+        .font(ui::UI_FONT_BOLD_BYTES)
+        .default_font(Font::with_name(ui::UI_FONT_FAMILY))
         .window(iced::window::Settings {
             size: Size::new(384.0, 512.0),
             decorations: false,

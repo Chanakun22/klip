@@ -374,21 +374,165 @@ pub fn set_taskbar_anchor_visible(visible: bool) {
 // ============================================================================
 
 const RUN_SUBKEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+const STARTUP_APPROVED_RUN_SUBKEY: PCWSTR =
+    w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
 const RUN_VALUE_NAME: PCWSTR = w!("Klip");
 
-/// Returns `true` if Klip is currently registered to launch at Windows sign-in.
-pub fn is_autostart_enabled() -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutostartReconcileAction {
+    NoOp,
+    Register,
+    Unregister,
+    SyncDisabledFromOs,
+}
+
+/// Formats the registry command line used to launch Klip silently at Windows sign-in.
+pub fn format_autostart_command(exe_path: &std::path::Path) -> String {
+    format!("\"{}\" --autostart", exe_path.to_string_lossy())
+}
+
+/// Windows Task Manager stores per-entry enable/disable state under `StartupApproved\Run`.
+/// A non-empty binary payload whose first byte is odd (e.g. `0x03`) means disabled by Windows.
+pub fn is_startup_approved_disabled(bytes: &[u8]) -> bool {
+    bytes.first().map(|b| (b & 1) == 1).unwrap_or(false)
+}
+
+/// Pure reconciliation decision between desired app config (`settings.json`) and OS registry state.
+pub fn decide_autostart_reconcile(
+    desired_enabled: bool,
+    registered_cmd: Option<&str>,
+    expected_cmd: &str,
+    disabled_by_os: bool,
+    is_debug_build: bool,
+) -> AutostartReconcileAction {
+    if is_debug_build {
+        return AutostartReconcileAction::NoOp;
+    }
+    if desired_enabled {
+        if registered_cmd.is_some() && disabled_by_os {
+            AutostartReconcileAction::SyncDisabledFromOs
+        } else if registered_cmd != Some(expected_cmd) {
+            AutostartReconcileAction::Register
+        } else {
+            AutostartReconcileAction::NoOp
+        }
+    } else if registered_cmd.is_some() {
+        AutostartReconcileAction::Unregister
+    } else {
+        AutostartReconcileAction::NoOp
+    }
+}
+
+fn read_run_command() -> Option<String> {
     unsafe {
         let mut hkey = HKEY::default();
         if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_SUBKEY, 0, KEY_QUERY_VALUE, &mut hkey).is_err() {
+            return None;
+        }
+        let mut byte_len = 0u32;
+        let query_len = RegQueryValueExW(
+            hkey,
+            RUN_VALUE_NAME,
+            None,
+            None,
+            None,
+            Some(&mut byte_len),
+        );
+        if query_len.is_err() || byte_len == 0 {
+            let _ = RegCloseKey(hkey);
+            return None;
+        }
+        let mut buf = vec![0u8; byte_len as usize];
+        let query_data = RegQueryValueExW(
+            hkey,
+            RUN_VALUE_NAME,
+            None,
+            None,
+            Some(buf.as_mut_ptr()),
+            Some(&mut byte_len),
+        );
+        let _ = RegCloseKey(hkey);
+        if query_data.is_err() {
+            return None;
+        }
+        let u16_len = (byte_len as usize) / 2;
+        let wide: Vec<u16> = (0..u16_len)
+            .map(|i| u16::from_le_bytes([buf[i * 2], buf[i * 2 + 1]]))
+            .collect();
+        let trimmed = wide
+            .iter()
+            .position(|&c| c == 0)
+            .map(|end| &wide[..end])
+            .unwrap_or(&wide);
+        Some(String::from_utf16_lossy(trimmed))
+    }
+}
+
+fn is_disabled_in_startup_approved() -> bool {
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            STARTUP_APPROVED_RUN_SUBKEY,
+            0,
+            KEY_QUERY_VALUE,
+            &mut hkey,
+        )
+        .is_err()
+        {
             return false;
         }
-        let mut size = 0u32;
-        let exists = RegQueryValueExW(hkey, RUN_VALUE_NAME, None, None, None, Some(&mut size)).is_ok()
-            && size > 0;
+        let mut byte_len = 0u32;
+        if RegQueryValueExW(
+            hkey,
+            RUN_VALUE_NAME,
+            None,
+            None,
+            None,
+            Some(&mut byte_len),
+        )
+        .is_err()
+            || byte_len == 0
+        {
+            let _ = RegCloseKey(hkey);
+            return false;
+        }
+        let mut buf = vec![0u8; byte_len as usize];
+        let ok = RegQueryValueExW(
+            hkey,
+            RUN_VALUE_NAME,
+            None,
+            None,
+            Some(buf.as_mut_ptr()),
+            Some(&mut byte_len),
+        )
+        .is_ok();
         let _ = RegCloseKey(hkey);
-        exists
+        ok && is_startup_approved_disabled(&buf[..byte_len as usize])
     }
+}
+
+fn clear_startup_approved_override() {
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            STARTUP_APPROVED_RUN_SUBKEY,
+            0,
+            KEY_SET_VALUE,
+            &mut hkey,
+        )
+        .is_ok()
+        {
+            let _ = RegDeleteValueW(hkey, RUN_VALUE_NAME);
+            let _ = RegCloseKey(hkey);
+        }
+    }
+}
+
+/// Returns `true` if Klip is registered in `HKCU\...\Run` and not disabled in Task Manager.
+pub fn is_autostart_enabled() -> bool {
+    read_run_command().is_some() && !is_disabled_in_startup_approved()
 }
 
 /// Registers or removes Klip from per-user Windows Startup (`HKCU\...\Run`).
@@ -403,7 +547,7 @@ pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
         let result = if enabled {
             let exe = std::env::current_exe()
                 .map_err(|e| format!("Failed to resolve klip.exe path: {e}"))?;
-            let cmd = format!("\"{}\" --autostart", exe.to_string_lossy());
+            let cmd = format_autostart_command(&exe);
             let wide: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
             let bytes: &[u8] = std::slice::from_raw_parts(
                 wide.as_ptr() as *const u8,
@@ -418,6 +562,99 @@ pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
         };
 
         let _ = RegCloseKey(hkey);
+        if enabled && result.is_ok() && is_disabled_in_startup_approved() {
+            clear_startup_approved_override();
+        }
         result
+    }
+}
+
+/// Reconciles `settings.json` desired autostart state with `HKCU\...\Run` and `StartupApproved\Run`.
+/// Returns the effective `launch_at_startup` boolean after reconciliation.
+pub fn reconcile_autostart(desired_enabled: bool) -> Result<bool, String> {
+    let exe =
+        std::env::current_exe().map_err(|e| format!("Failed to resolve klip.exe path: {e}"))?;
+    let expected_cmd = format_autostart_command(&exe);
+    let registered_cmd = read_run_command();
+    let disabled_by_os = is_disabled_in_startup_approved();
+
+    match decide_autostart_reconcile(
+        desired_enabled,
+        registered_cmd.as_deref(),
+        &expected_cmd,
+        disabled_by_os,
+        cfg!(debug_assertions),
+    ) {
+        AutostartReconcileAction::Register => {
+            set_autostart_enabled(true)?;
+            Ok(true)
+        }
+        AutostartReconcileAction::Unregister => {
+            set_autostart_enabled(false)?;
+            Ok(false)
+        }
+        AutostartReconcileAction::SyncDisabledFromOs => Ok(false),
+        AutostartReconcileAction::NoOp => {
+            if cfg!(debug_assertions) {
+                Ok(is_autostart_enabled())
+            } else {
+                Ok(desired_enabled)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn startup_approved_detects_disabled_vs_enabled() {
+        assert!(is_startup_approved_disabled(&[0x03, 0x00, 0x00, 0x00]));
+        assert!(is_startup_approved_disabled(&[0x01]));
+        assert!(!is_startup_approved_disabled(&[0x02, 0x00, 0x00, 0x00]));
+        assert!(!is_startup_approved_disabled(&[0x06, 0x00, 0x00, 0x00]));
+        assert!(!is_startup_approved_disabled(&[]));
+    }
+
+    #[test]
+    fn reconcile_self_heals_missing_or_stale_run_key() {
+        let expected = format_autostart_command(Path::new(r"C:\Tools\Klip\klip.exe"));
+        assert_eq!(
+            decide_autostart_reconcile(true, None, &expected, false, false),
+            AutostartReconcileAction::Register
+        );
+        assert_eq!(
+            decide_autostart_reconcile(
+                true,
+                Some(r#""C:\Old\klip.exe" --autostart"#),
+                &expected,
+                false,
+                false,
+            ),
+            AutostartReconcileAction::Register
+        );
+        assert_eq!(
+            decide_autostart_reconcile(true, Some(&expected), &expected, false, false),
+            AutostartReconcileAction::NoOp
+        );
+    }
+
+    #[test]
+    fn reconcile_respects_task_manager_disable_and_skips_debug_builds() {
+        let expected = format_autostart_command(Path::new(r"C:\Tools\Klip\klip.exe"));
+        assert_eq!(
+            decide_autostart_reconcile(true, Some(&expected), &expected, true, false),
+            AutostartReconcileAction::SyncDisabledFromOs
+        );
+        assert_eq!(
+            decide_autostart_reconcile(false, Some(&expected), &expected, false, false),
+            AutostartReconcileAction::Unregister
+        );
+        assert_eq!(
+            decide_autostart_reconcile(true, None, &expected, false, true),
+            AutostartReconcileAction::NoOp
+        );
     }
 }

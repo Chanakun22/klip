@@ -46,13 +46,13 @@ const TOAST_DURATION_MS: u64 = 2200;
 const CLEAR_CONFIRM_SECS: u64 = 4;
 const HOVER_GUARD_MS: u64 = 240;
 
-const UI_FONT: Font = Font::with_name("Segoe UI");
-/// Uses `Weight::Bold` (700) rather than `Weight::Semibold` (600) because on Windows,
-/// `cosmic-text` falls back from `Segoe UI` (w600) to `Angsana New` for Thai glyphs
-/// (~24% narrower/smaller), whereas `Weight::Bold` (700) resolves cleanly to `Leelawadee UI Bold`
-/// matching `Leelawadee UI Regular` (w400).
+pub const UI_FONT_FAMILY: &str = "IBM Plex Sans Thai";
+pub const UI_FONT_REGULAR_BYTES: &[u8] = include_bytes!("../fonts/IBMPlexSansThai-Regular.ttf");
+pub const UI_FONT_BOLD_BYTES: &[u8] = include_bytes!("../fonts/IBMPlexSansThai-Bold.ttf");
+
+const UI_FONT: Font = Font::with_name(UI_FONT_FAMILY);
 const UI_FONT_SEMIBOLD: Font = Font {
-    family: iced::font::Family::Name("Segoe UI"),
+    family: iced::font::Family::Name(UI_FONT_FAMILY),
     weight: iced::font::Weight::Bold,
     ..Font::DEFAULT
 };
@@ -1086,7 +1086,11 @@ impl KlipIced {
     fn apply_and_save_settings(&mut self, next: AppSettings) {
         win32_hotkey::set_intercept_win_v(next.intercept_win_v);
         win32_telemetry::set_taskbar_anchor_visible(next.show_in_taskbar);
-        let _ = win32_telemetry::set_autostart_enabled(next.launch_at_startup);
+        if let Err(e) = win32_telemetry::set_autostart_enabled(next.launch_at_startup) {
+            if let Some(data_dir) = self.rt.settings_path.parent() {
+                crate::append_startup_log(data_dir, &format!("set_autostart_enabled failed: {e}"));
+            }
+        }
         self.rt.storage.set_retention_hours(next.retention_hours);
 
         if let Ok(raw) = serde_json::to_string_pretty(&next) {
@@ -4059,7 +4063,7 @@ fn estimate_char_advance_px(c: char, font_size: f32, mono: bool) -> f32 {
         return 1.05 * font_size;
     }
     if matches!(c as u32, 0x0E00..=0x0E7F) {
-        return 0.58 * font_size;
+        return 0.62 * font_size;
     }
     match c {
         'i' | 'l' | 'I' | 'j' | 't' | 'f' | 'r' | '1' | '.' | ',' | ':' | ';' | '\'' | '|'
@@ -4712,8 +4716,14 @@ mod tests {
         use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
 
         let mut font_system = FontSystem::new();
+        font_system
+            .db_mut()
+            .load_font_data(UI_FONT_REGULAR_BYTES.to_vec());
+        font_system
+            .db_mut()
+            .load_font_data(UI_FONT_BOLD_BYTES.to_vec());
         let metrics = Metrics::new(12.0, 15.0);
-        let attrs = Attrs::new().family(Family::Name("Segoe UI"));
+        let attrs = Attrs::new().family(Family::Name(UI_FONT_FAMILY));
 
         // Collect all Thai UI strings (filters, pick_list options, placeholders, stress cases)
         let mut labels: Vec<String> = PRIMARY_FILTERS.iter().map(|(_, s)| (*s).to_string()).collect();
@@ -4761,8 +4771,9 @@ mod tests {
 
         // 1. Regression proof: Shaping::Basic on "อื่นๆ" with Segoe UI produces .notdef (glyph_id == 0)
         {
+            let segoe_attrs = Attrs::new().family(Family::Name("Segoe UI"));
             let mut buf = Buffer::new(&mut font_system, metrics);
-            buf.set_text(&mut font_system, "อื่นๆ", attrs, Shaping::Basic);
+            buf.set_text(&mut font_system, "อื่นๆ", segoe_attrs, Shaping::Basic);
             buf.shape_until_scroll(&mut font_system, false);
             let tofu_count = buf
                 .layout_runs()

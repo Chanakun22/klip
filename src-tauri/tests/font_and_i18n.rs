@@ -4,7 +4,21 @@ use klip_lib::i18n::{
     resolve_locale_from_tags, system_preferred_ui_language_tags, Lang,
 };
 use klip_lib::model::AppSettings;
-use klip_lib::ui::{truncate_single_line, FontSizeChoice, TypeScale, ROW_TITLE_MAX_PX};
+use klip_lib::ui::{
+    truncate_single_line, FontSizeChoice, TypeScale, ROW_TITLE_MAX_PX, UI_FONT_BOLD_BYTES,
+    UI_FONT_FAMILY, UI_FONT_REGULAR_BYTES,
+};
+
+fn create_klip_font_system() -> FontSystem {
+    let mut font_system = FontSystem::new();
+    font_system
+        .db_mut()
+        .load_font_data(UI_FONT_REGULAR_BYTES.to_vec());
+    font_system
+        .db_mut()
+        .load_font_data(UI_FONT_BOLD_BYTES.to_vec());
+    font_system
+}
 
 fn measure_text_width(
     font_system: &mut FontSystem,
@@ -16,7 +30,7 @@ fn measure_text_width(
     let mut buffer = Buffer::new(font_system, Metrics::new(size, size * line_height));
     buffer.set_size(font_system, Some(600.0), Some(100.0));
     let attrs = Attrs::new()
-        .family(Family::Name("Segoe UI"))
+        .family(Family::Name(UI_FONT_FAMILY))
         .weight(weight);
     buffer.set_text(font_system, text, attrs, Shaping::Advanced);
     buffer.shape_until_scroll(font_system, false);
@@ -44,8 +58,8 @@ fn measure_text_width(
 
 #[test]
 fn thai_bold_and_normal_resolve_to_consistent_non_angsana_fallback() {
-    let mut font_system = FontSystem::new();
-    for label in ["ทั้งหมด", "ปักหมุด", "ข้อความ", "รูปภาพ", "อื่นๆ"] {
+    let mut font_system = create_klip_font_system();
+    for label in ["ทั้งหมด", "ปักหมุด", "ข้อความ", "รูปภาพ", "อื่นๆ", "ปี้", "น้ำแข็ง", "ผู้หญิง"] {
         let (w_norm, fam_norm, notdef_norm) =
             measure_text_width(&mut font_system, label, 12.8, 1.32, Weight::NORMAL);
         let (w_bold, fam_bold, notdef_bold) =
@@ -53,13 +67,15 @@ fn thai_bold_and_normal_resolve_to_consistent_non_angsana_fallback() {
 
         assert_eq!(notdef_norm, 0, "notdef in Normal for {label}");
         assert_eq!(notdef_bold, 0, "notdef in Bold for {label}");
-        assert!(
-            !fam_bold.iter().any(|f| f.contains("Angsana")),
-            "Bold Thai fell back to tiny Angsana for {label}: {fam_bold:?}"
+        assert_eq!(
+            fam_norm,
+            vec![UI_FONT_FAMILY.to_string()],
+            "Normal Thai should resolve directly to embedded {UI_FONT_FAMILY} for {label}"
         );
         assert_eq!(
-            fam_norm, fam_bold,
-            "Normal and Bold Thai should resolve to the same family for {label}"
+            fam_bold,
+            vec![UI_FONT_FAMILY.to_string()],
+            "Bold Thai should resolve directly to embedded {UI_FONT_FAMILY} for {label}"
         );
         assert!(
             w_bold >= w_norm,
@@ -70,7 +86,7 @@ fn thai_bold_and_normal_resolve_to_consistent_non_angsana_fallback() {
 
 #[test]
 fn filter_bar_fits_inside_384px_window_across_all_locales_and_font_sizes() {
-    let mut font_system = FontSystem::new();
+    let mut font_system = create_klip_font_system();
     // 384px window - 24px outer horizontal padding = 360px for standalone pill chips
     const AVAILABLE_TRACK_PX: f32 = 360.0;
 
@@ -110,7 +126,7 @@ fn filter_bar_fits_inside_384px_window_across_all_locales_and_font_sizes() {
 
 #[test]
 fn expandable_icon_filter_dock_fits_inside_384px_for_all_8_categories() {
-    let mut font_system = FontSystem::new();
+    let mut font_system = create_klip_font_system();
     // 384px window - 24px outer horizontal padding = 360px
     const AVAILABLE_TRACK_PX: f32 = 360.0;
     // 7 inactive icon buttons (28px each) + 7 gaps (4px each) = 224px
@@ -199,7 +215,7 @@ fn pluralization_and_legacy_settings_compatibility() {
 
 #[test]
 fn single_line_clip_titles_fit_inside_row_budget_with_cosmic_text_shaping() {
-    let mut font_system = FontSystem::new();
+    let mut font_system = create_klip_font_system();
     let samples = [
         (
             "| ถ้าได้ promt จาก sharpen แล้วให้ลงมือทำเลย และถ้ามีตัวเลือกให้ทำ ให้เอาตัวเลือกที่แนะนำ",
@@ -225,7 +241,7 @@ fn single_line_clip_titles_fit_inside_row_budget_with_cosmic_text_shaping() {
             let family = if mono {
                 Family::Name("Cascadia Mono")
             } else {
-                Family::Name("Segoe UI")
+                Family::Name(UI_FONT_FAMILY)
             };
             buffer.set_text(
                 &mut font_system,
