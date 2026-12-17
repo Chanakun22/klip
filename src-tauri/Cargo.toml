@@ -1,6 +1,6 @@
 [package]
 name = "klip"
-version = "2.1.2"
+version = "2.1.3"
 description = "High-speed Windows Clipboard Manager (Native iced + tiny-skia + cosmic-text)"
 authors = ["Klip"]
 edition = "2021"

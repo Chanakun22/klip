@@ -5,6 +5,19 @@ All notable changes to **Klip** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.3] - 2026-12-17
+
+### Added
+- **Bundled IBM Plex Sans Thai Fonts**: Embedded `IBMPlexSansThai-Regular.ttf` and `IBMPlexSansThai-Bold.ttf` directly into the binary for consistent, crisp Thai & English typography on every Windows 10/11 system.
+- **Self-Healing Startup Registration**: Added startup reconciliation against `HKCU\...\Run` and `StartupApproved\Run` so moving or renaming the portable binary keeps Windows startup in sync while respecting Task Manager overrides.
+- **Isolated Data Directory Override**: Added `KLIP_DATA_DIR` environment variable support for portable/isolated profiles without touching user startup registry entries.
+
+### Changed
+- **Versioned Standalone Release Asset & Tag Parity Gate**: Renamed standalone GitHub Release executable to `klip-vX.Y.Z-windows-x64.exe` (keeping canonical `klip.exe` inside `klip-vX.Y.Z-windows-x64.zip`), enforced tag-to-`Cargo.toml` version parity in CI, and updated `README.md` / `README.th.md` and `docs/assets/social-preview.png` with an authentic capture of the Fluent 2 overlay.
+
+### Fixed
+- **Windows PE Version & Icon Resource Embedding**: Made `build.rs` fail fast and fixed GNU `windres` resource compilation when workspace paths contain spaces so PE `VS_VERSION_INFO` (`FileVersion` / `ProductVersion`) and app icons are always embedded.
+
 ## [2.1.2] - 2026-12-17
 
 ### Added
