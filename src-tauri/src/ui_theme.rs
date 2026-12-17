@@ -208,8 +208,8 @@ pub fn clip_card_style(p: Palette, selected: bool) -> impl Fn(&Theme) -> contain
             } else {
                 p.card_border
             },
-            width: if selected { 1.5 } else { 1.0 },
-            radius: 9.0.into(),
+            width: 1.0,
+            radius: 8.0.into(),
         },
         text_color: Some(p.text_primary),
         shadow: Shadow::default(),

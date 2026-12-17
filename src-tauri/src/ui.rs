@@ -32,10 +32,15 @@ use crate::{
 };
 
 const MAX_IMAGE_CACHE: usize = 64;
-const ROW_SINGLE_LINE_HEIGHT: f32 = 56.0;
-const ROW_TWO_LINE_HEIGHT: f32 = 72.0;
-const ROW_LIST_SPACING: f32 = 6.0;
+const ROW_HEIGHT: f32 = 50.0;
+const ROW_LIST_SPACING: f32 = 4.0;
 const ROW_RIGHT_SLOT_WIDTH: f32 = 58.0;
+/// Available horizontal width (px) for the single-line title inside the 384px overlay:
+/// 384 - 2 (shell border) - 21 (list L/R pad) - 20 (card L/R pad) - 2 (card border)
+/// - 24 (left icon) - 9 (badge gap) - 6 (right gap) - 58 (right slot) = 242px.
+pub const ROW_TITLE_MAX_PX: f32 = 242.0;
+/// Same calculation with a 32px image/file thumbnail instead of a 24px icon badge.
+pub const ROW_IMAGE_TITLE_MAX_PX: f32 = 234.0;
 const UNDO_WINDOW_SECS: u64 = 5;
 const TOAST_DURATION_MS: u64 = 2200;
 const CLEAR_CONFIRM_SECS: u64 = 4;
@@ -110,8 +115,7 @@ pub struct TypeScale {
     pub code: f32,
     pub heading: f32,
     pub line_height: f32,
-    pub row_single: f32,
-    pub row_two: f32,
+    pub row_height: f32,
 }
 
 impl TypeScale {
@@ -126,8 +130,7 @@ impl TypeScale {
             code: (12.8 * f * 10.0).round() / 10.0,
             heading: (15.5 * f * 10.0).round() / 10.0,
             line_height: 1.32,
-            row_single: (ROW_SINGLE_LINE_HEIGHT * f).round(),
-            row_two: (ROW_TWO_LINE_HEIGHT * f).round(),
+            row_height: (ROW_HEIGHT * f).round(),
         }
     }
 
@@ -2501,6 +2504,7 @@ impl KlipIced {
         // and drawn with `ContentFit::Contain` WITHOUT `.clip(true)`. In iced 0.13's `tiny-skia`
         // backend, nested `.clip(true)` or `ContentFit::Cover` inside a `scrollable` breaks clip
         // intersection and causes raster images to bleed over the footer.
+        let mut has_thumb = false;
         let left_badge: Element<'a, Message> = {
             let thumb_path = if item.kind == ClipKind::Image {
                 item.thumb_path.as_deref().or(item.blob_path.as_deref())
@@ -2512,38 +2516,39 @@ impl KlipIced {
             if let Some(path) = thumb_path {
                 let key = format!("96:{path}");
                 if let Some(handle) = self.image_cache.get(&key) {
+                    has_thumb = true;
                     container(
                         iced_image(handle.clone())
-                            .width(Length::Fixed(36.0))
-                            .height(Length::Fixed(36.0))
+                            .width(Length::Fixed(32.0))
+                            .height(Length::Fixed(32.0))
                             .content_fit(iced::ContentFit::Contain),
                     )
-                    .width(Length::Fixed(36.0))
-                    .height(Length::Fixed(36.0))
+                    .width(Length::Fixed(32.0))
+                    .height(Length::Fixed(32.0))
                     .into()
                 } else {
-                    kind_badge_box(icon(ui_icons::IMAGE, 15.0, p.text_muted), p)
+                    kind_badge_box(icon(ui_icons::IMAGE, 14.5, p.text_muted), p)
                 }
             } else if item.kind == ClipKind::Color {
                 let swatch = parse_css_color(item.text_content.as_deref().unwrap_or(""))
                     .unwrap_or(p.accent);
                 let dot = container(vertical_space().height(0))
-                    .width(Length::Fixed(20.0))
-                    .height(Length::Fixed(20.0))
+                    .width(Length::Fixed(18.0))
+                    .height(Length::Fixed(18.0))
                     .style(move |_| container::Style {
                         background: Some(Background::Color(swatch)),
                         border: Border {
                             color: p.border_outer,
                             width: 1.0,
-                            radius: 6.0.into(),
+                            radius: 5.0.into(),
                         },
                         ..Default::default()
                     });
                 container(dot)
-                    .width(Length::Fixed(28.0))
-                    .height(Length::Fixed(28.0))
-                    .center_x(Length::Fixed(28.0))
-                    .center_y(Length::Fixed(28.0))
+                    .width(Length::Fixed(24.0))
+                    .height(Length::Fixed(24.0))
+                    .center_x(Length::Fixed(24.0))
+                    .center_y(Length::Fixed(24.0))
                     .into()
             } else {
                 let bytes = match item.kind {
@@ -2558,22 +2563,28 @@ impl KlipIced {
                 } else {
                     p.text_muted
                 };
-                container(icon(bytes, 16.0, tint))
-                    .width(Length::Fixed(28.0))
-                    .height(Length::Fixed(28.0))
-                    .center_x(Length::Fixed(28.0))
-                    .center_y(Length::Fixed(28.0))
+                container(icon(bytes, 15.0, tint))
+                    .width(Length::Fixed(24.0))
+                    .height(Length::Fixed(24.0))
+                    .center_x(Length::Fixed(24.0))
+                    .center_y(Length::Fixed(24.0))
                     .into()
             }
         };
 
-        // Title with search match highlighting (de-duplicated for image items)
+        // Single-line title with width-aware, Thai-grapheme-safe truncation and match highlighting
         let ts = self.type_scale;
         let display_title = format_clip_title(item, self.lang);
+        let max_title_px = if has_thumb {
+            ROW_IMAGE_TITLE_MAX_PX
+        } else {
+            ROW_TITLE_MAX_PX
+        };
         let title_widget: Element<'a, Message> = build_highlighted_text(
             &display_title,
             &item.match_indices,
             matches!(item.kind, ClipKind::Code | ClipKind::Color),
+            max_title_px,
             p,
             ts,
         );
@@ -2594,10 +2605,10 @@ impl KlipIced {
             row![
                 left_badge,
                 column![title_widget, meta_widget]
-                    .spacing(3)
+                    .spacing(2)
                     .width(Length::Fill),
             ]
-            .spacing(10)
+            .spacing(9)
             .align_y(Alignment::Center)
             .width(Length::Fill),
         )
@@ -2670,7 +2681,7 @@ impl KlipIced {
                     .align_y(Alignment::Center)
                     .width(Length::Fill),
             )
-            .padding([9, 11])
+            .padding([6, 10])
             .width(Length::Fill)
             .style(ui_theme::clip_card_style(p, is_selected)),
         )
@@ -3853,27 +3864,140 @@ fn setting_row_widget<'a>(
     .into()
 }
 
-fn build_highlighted_text<'a>(
-    raw: &str,
-    indices: &[u32],
-    mono: bool,
-    p: Palette,
-    ts: TypeScale,
-) -> Element<'a, Message> {
-    const MAX_PREVIEW_CHARS: usize = 68;
+/// Returns `true` for zero-advance-width combining marks (Thai upper/lower vowels, tone marks,
+/// thanthakhat, Latin combining diacritics, ZWJ/ZWNJ, variation selectors) that must stay attached
+/// to their preceding base glyph and consume no horizontal advance.
+fn is_zero_width_combining(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x0300..=0x036F
+            | 0x0E31
+            | 0x0E34..=0x0E3A
+            | 0x0E47..=0x0E4E
+            | 0x200B..=0x200D
+            | 0xFE00..=0xFE0F
+    )
+}
+
+/// Thai leading vowels (`เ`, `แ`, `โ`, `ใ`, `ไ`) precede their consonant in logical order;
+/// ending a truncated string with a bare leading vowel looks broken (e.g. `ใ…`).
+fn is_thai_leading_vowel(c: char) -> bool {
+    matches!(c as u32, 0x0E40..=0x0E44)
+}
+
+fn is_wide_glyph(c: char) -> bool {
+    let u = c as u32;
+    matches!(
+        u,
+        0x1100..=0x115F
+            | 0x2E80..=0x303E
+            | 0x3041..=0x33FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE6F
+            | 0xFF01..=0xFF60
+            | 0x1F300..=0x1FAFF
+    )
+}
+
+fn estimate_char_advance_px(c: char, font_size: f32, mono: bool) -> f32 {
+    if is_zero_width_combining(c) {
+        return 0.0;
+    }
+    if mono {
+        return if is_wide_glyph(c) {
+            1.15 * font_size
+        } else {
+            0.62 * font_size
+        };
+    }
+    if is_wide_glyph(c) {
+        return 1.05 * font_size;
+    }
+    if matches!(c as u32, 0x0E00..=0x0E7F) {
+        return 0.58 * font_size;
+    }
+    match c {
+        'i' | 'l' | 'I' | 'j' | 't' | 'f' | 'r' | '1' | '.' | ',' | ':' | ';' | '\'' | '|'
+        | '!' | ' ' | '(' | ')' | '[' | ']' | '/' | '-' => 0.34 * font_size,
+        'W' | 'M' | '@' => 0.98 * font_size,
+        'm' | 'w' | '%' | '#' | '&' => 0.88 * font_size,
+        'A'..='Z' => 0.70 * font_size,
+        'a'..='z' | '0'..='9' => 0.54 * font_size,
+        _ => 0.62 * font_size,
+    }
+}
+
+/// Truncates `raw` to fit strictly on a single line within `max_px` at `font_size`, preserving
+/// grapheme-cluster integrity for Thai combining marks and avoiding orphaned leading vowels.
+pub fn truncate_single_line(raw: &str, max_px: f32, font_size: f32, mono: bool) -> String {
     let normalized: Vec<char> = raw
         .chars()
         .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
         .collect();
-    let truncated = normalized.len() > MAX_PREVIEW_CHARS;
-    let mut single: String = normalized.into_iter().take(MAX_PREVIEW_CHARS).collect();
-    if truncated {
-        single = single.trim_end().to_string();
-        single.push('…');
+
+    // Group base characters with trailing zero-width combining marks into atomic clusters.
+    let mut clusters: Vec<(usize, usize, f32)> = Vec::with_capacity(normalized.len());
+    let mut i = 0;
+    while i < normalized.len() {
+        let start = i;
+        let mut w = estimate_char_advance_px(normalized[i], font_size, mono);
+        i += 1;
+        while i < normalized.len() && is_zero_width_combining(normalized[i]) {
+            i += 1;
+        }
+        // Guard against leading combining mark with 0 width
+        if w < 0.0 {
+            w = 0.0;
+        }
+        clusters.push((start, i, w));
     }
 
+    let total_px: f32 = clusters.iter().map(|(_, _, w)| *w).sum();
+    if total_px <= max_px {
+        return normalized.into_iter().collect();
+    }
+
+    let ellipsis_px = if mono { 0.62 } else { 0.74 } * font_size;
+    let budget = (max_px - ellipsis_px).max(0.0);
+    let mut used = 0.0_f32;
+    let mut end_idx = 0usize;
+    for &(start, end, w) in &clusters {
+        if used + w > budget {
+            end_idx = start;
+            break;
+        }
+        used += w;
+        end_idx = end;
+    }
+
+    let mut out: Vec<char> = normalized[..end_idx].to_vec();
+    // Trim trailing spaces and dangling Thai leading vowels (เ แ โ ใ ไ) before appending '…'
+    while let Some(&last) = out.last() {
+        if last.is_whitespace() || is_thai_leading_vowel(last) {
+            out.pop();
+        } else {
+            break;
+        }
+    }
+    let mut s: String = out.into_iter().collect();
+    s.push('…');
+    s
+}
+
+fn build_highlighted_text<'a>(
+    raw: &str,
+    indices: &[u32],
+    mono: bool,
+    max_px: f32,
+    p: Palette,
+    ts: TypeScale,
+) -> Element<'a, Message> {
     let font = if mono { MONO_FONT } else { UI_FONT };
     let size = if mono { ts.code } else { ts.body };
+    let single = truncate_single_line(raw, max_px, size, mono);
 
     if indices.is_empty() {
         return ui_text(single)
@@ -3881,6 +4005,7 @@ fn build_highlighted_text<'a>(
             .size(size)
             .line_height(ts.line_height)
             .color(p.text_primary)
+            .wrapping(text::Wrapping::None)
             .shaping(text::Shaping::Advanced)
             .into();
     }
@@ -3913,19 +4038,8 @@ fn build_highlighted_text<'a>(
         .font(font)
         .size(size)
         .line_height(ts.line_height)
+        .wrapping(text::Wrapping::None)
         .into()
-}
-
-fn estimate_row_height(item: &ClipItem, ts: TypeScale) -> f32 {
-    if item.kind == ClipKind::Image {
-        return ts.row_single;
-    }
-    let len = item.preview_text.chars().count();
-    if len > 32 {
-        ts.row_two
-    } else {
-        ts.row_single
-    }
 }
 
 fn compute_scroll_offset(items: &[ClipItem], selected_index: usize, ts: TypeScale) -> f32 {
@@ -3933,10 +4047,8 @@ fn compute_scroll_offset(items: &[ClipItem], selected_index: usize, ts: TypeScal
         return 0.0;
     }
     let idx = selected_index.min(items.len() - 1);
-    let mut acc = 6.0_f32; // top list padding
-    for item in &items[..idx] {
-        acc += estimate_row_height(item, ts) + ROW_LIST_SPACING;
-    }
+    let pitch = ts.row_height + ROW_LIST_SPACING;
+    let acc = 6.0_f32 + (idx as f32) * pitch; // 6px top list padding
     (acc - 160.0).max(0.0)
 }
 
@@ -4311,7 +4423,7 @@ mod tests {
     }
 
     #[test]
-    fn compute_scroll_offset_accounts_for_variable_row_heights() {
+    fn compute_scroll_offset_uses_uniform_single_line_row_height() {
         let make_item = |id: i64, preview: &str| ClipItem {
             id,
             kind: ClipKind::Text,
@@ -4345,14 +4457,36 @@ mod tests {
             })
             .collect();
         let ts = TypeScale::for_setting("medium");
+        assert_eq!(ts.row_height, ROW_HEIGHT);
         assert_eq!(compute_scroll_offset(&items, 0, ts), 0.0);
         let y5 = compute_scroll_offset(&items, 5, ts);
         let y8 = compute_scroll_offset(&items, 8, ts);
         assert!(y5 > 0.0);
-        assert!(y8 > y5);
+        assert!((y8 - y5 - 3.0 * (ts.row_height + ROW_LIST_SPACING)).abs() < 1e-3);
         // Large scale must increase accumulated scroll offset proportionally
         let ts_large = TypeScale::for_setting("large");
         assert!(compute_scroll_offset(&items, 8, ts_large) > y8);
+    }
+
+    #[test]
+    fn truncate_single_line_preserves_thai_graphemes_and_avoids_dangling_leading_vowels() {
+        let ts = TypeScale::for_setting("medium");
+        // Short string stays untouched
+        assert_eq!(
+            truncate_single_line("สวัสดี Klip", ROW_TITLE_MAX_PX, ts.body, false),
+            "สวัสดี Klip"
+        );
+        // Long Thai string with combining marks truncates cleanly with ellipsis
+        let thai = "| ถ้าได้ promt จาก sharpen แล้วให้ลงมือทำเลย และถ้ามีตัวเลือกให้ทำ ให้เอาตัวเลือกที่แนะนำ";
+        let out = truncate_single_line(thai, ROW_TITLE_MAX_PX, ts.body, false);
+        assert!(out.ends_with('…'));
+        let before_ellipsis = out.trim_end_matches('…').chars().last().unwrap();
+        assert!(
+            !is_thai_leading_vowel(before_ellipsis),
+            "Must not end with dangling Thai leading vowel: {out}"
+        );
+        // Must not truncate mid-cluster leaving a combining mark orphaned at the start
+        assert!(!is_zero_width_combining(out.chars().next().unwrap()));
     }
 
     #[test]

@@ -4,7 +4,7 @@ use klip_lib::i18n::{
     resolve_locale_from_tags, system_preferred_ui_language_tags, Lang,
 };
 use klip_lib::model::AppSettings;
-use klip_lib::ui::{FontSizeChoice, TypeScale};
+use klip_lib::ui::{truncate_single_line, FontSizeChoice, TypeScale, ROW_TITLE_MAX_PX};
 
 fn measure_text_width(
     font_system: &mut FontSystem,
@@ -152,4 +152,54 @@ fn pluralization_and_legacy_settings_compatibility() {
     let parsed: AppSettings = serde_json::from_str(legacy_json).unwrap();
     assert_eq!(parsed.font_size, "medium");
     assert_eq!(parsed.language, "system");
+}
+
+#[test]
+fn single_line_clip_titles_fit_inside_row_budget_with_cosmic_text_shaping() {
+    let mut font_system = FontSystem::new();
+    let samples = [
+        (
+            "| ถ้าได้ promt จาก sharpen แล้วให้ลงมือทำเลย และถ้ามีตัวเลือกให้ทำ ให้เอาตัวเลือกที่แนะนำ",
+            false,
+        ),
+        (
+            "Instant Win+V Overlay (Zero Focus Steal): Uses a native WS_EX_NOACTIVATE window",
+            false,
+        ),
+        ("https://github.com/Chanakun22/klip/actions/workflows/release.yml", false),
+        ("WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW", false),
+        ("ก็พี่ผู้หญิงที่นั่งอยู่ตรงนั้นกำลังพิมพ์ข้อความภาษาไทยยาวมากๆๆๆ", false),
+        ("const config = { mode: 'strict', retries: 3, timeoutMs: 5000 };", true),
+    ];
+
+    for choice in FontSizeChoice::ALL {
+        let ts = TypeScale::from_choice(*choice);
+        for (raw, mono) in samples {
+            let size = if mono { ts.code } else { ts.body };
+            let truncated = truncate_single_line(raw, ROW_TITLE_MAX_PX, size, mono);
+            let mut buffer = Buffer::new(&mut font_system, Metrics::new(size, size * ts.line_height));
+            buffer.set_size(&mut font_system, Some(800.0), Some(100.0));
+            let family = if mono {
+                Family::Name("Cascadia Mono")
+            } else {
+                Family::Name("Segoe UI")
+            };
+            buffer.set_text(
+                &mut font_system,
+                &truncated,
+                Attrs::new().family(family).weight(Weight::NORMAL),
+                Shaping::Advanced,
+            );
+            buffer.shape_until_scroll(&mut font_system, false);
+
+            let shaped_w = buffer
+                .layout_runs()
+                .map(|r| r.line_w)
+                .fold(0.0_f32, f32::max);
+            assert!(
+                shaped_w <= ROW_TITLE_MAX_PX + 2.0,
+                "Overflow for {choice:?} (mono={mono}): '{truncated}' shaped={shaped_w:.1}px > {ROW_TITLE_MAX_PX:.1}px"
+            );
+        }
+    }
 }
