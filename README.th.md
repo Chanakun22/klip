@@ -37,11 +37,11 @@
 
 ## การติดตั้งและเริ่มใช้งาน
 
-1. ดาวน์โหลด **`klip-v2.1.0-windows-x64.zip`** หรือไฟล์เดี่ยว **`klip.exe`** จากหน้า [**GitHub Releases**](https://github.com/Chanakun22/klip/releases/latest)
-2. ดับเบิลคลิก **`klip.exe`** ใช้งานได้ทันที ไม่ต้องติดตั้งและไม่ต้องใช้สิทธิ์ Administrator
+1. ดาวน์โหลด **`klip-vX.Y.Z-windows-x64.zip`** (ชุดพกพาที่มี `klip.exe` ด้านใน) หรือไฟล์เดี่ยว **`klip-vX.Y.Z-windows-x64.exe`** จากหน้า [**GitHub Releases**](https://github.com/Chanakun22/klip/releases/latest)
+2. ดับเบิลคลิกไฟล์เพื่อใช้งานได้ทันที ไม่ต้องติดตั้งและไม่ต้องใช้สิทธิ์ Administrator
 3. กด **`Win+V`** (หรือ **`Alt+V`**) จากโปรแกรมใดก็ได้เพื่อเปิด Klip
 
-> **ตรวจสอบความถูกต้องของไฟล์:** ทุก Release มีไฟล์ `SHA256SUMS.txt` และ GitHub Build Provenance Attestations แนบไว้ให้ตรวจสอบได้ (`gh attestation verify klip.exe --owner Chanakun22`)
+> **ตรวจสอบความถูกต้องของไฟล์:** ทุก Release มีไฟล์ `SHA256SUMS.txt` และ GitHub Build Provenance Attestations แนบไว้ให้ตรวจสอบได้ (`gh attestation verify klip-vX.Y.Z-windows-x64.exe --owner Chanakun22`)
 
 ---
 

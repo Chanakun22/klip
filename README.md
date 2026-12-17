@@ -37,11 +37,11 @@ Zero WebView2 · ~7 MB standalone binary · Instant Thai & English fuzzy search
 
 ## Quick Start
 
-1. Download **`klip-v2.1.0-windows-x64.zip`** (or standalone **`klip.exe`**) from [**GitHub Releases**](https://github.com/Chanakun22/klip/releases/latest).
-2. Run `klip.exe` — no installer or Administrator rights required.
+1. Download **`klip-vX.Y.Z-windows-x64.zip`** (portable archive with `klip.exe`) or standalone **`klip-vX.Y.Z-windows-x64.exe`** from [**GitHub Releases**](https://github.com/Chanakun22/klip/releases/latest).
+2. Run the executable — no installer or Administrator rights required.
 3. Press **`Win+V`** (or **`Alt+V`**) anywhere to open Klip.
 
-> **Verify download integrity:** Every release includes `SHA256SUMS.txt` and GitHub Build Provenance Attestations (`gh attestation verify klip.exe --owner Chanakun22`).
+> **Verify download integrity:** Every release includes `SHA256SUMS.txt` and GitHub Build Provenance Attestations (`gh attestation verify klip-vX.Y.Z-windows-x64.exe --owner Chanakun22`).
 
 ---
 

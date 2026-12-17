@@ -17,6 +17,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Verify release version parity
+        id: ver
+        shell: pwsh
+        run: |
+          $cargoToml = Get-Content -Raw "src-tauri/Cargo.toml"
+          if ($cargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
+            throw "Failed to parse package version from src-tauri/Cargo.toml"
+          }
+          $cargoVer = $Matches[1]
+          $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "v$cargoVer" }
+          $ver = $tag.TrimStart("v")
+          if ($ver -ne $cargoVer) {
+            throw "Release tag '$tag' does not match src-tauri/Cargo.toml version '$cargoVer'"
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "ver=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
 
@@ -34,21 +51,20 @@ jobs:
       - name: Build native release binary
         run: cargo build --release --manifest-path src-tauri/Cargo.toml
 
-      - name: Package portable zip and SHA-256 checksums
+      - name: Package portable zip, versioned exe, and SHA-256 checksums
         id: pkg
         shell: pwsh
         run: |
-          $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "v2.1.0" }
-          $ver = $tag.TrimStart("v")
+          $tag = "${{ steps.ver.outputs.tag }}"
           $outDir = "release-artifacts"
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
           $exeSrc = "src-tauri/target/release/klip.exe"
-          $exeOut = Join-Path $outDir "klip.exe"
+          $exeOut = Join-Path $outDir "klip-$tag-windows-x64.exe"
           $zipOut = Join-Path $outDir "klip-$tag-windows-x64.zip"
 
           Copy-Item -Force $exeSrc $exeOut
-          Compress-Archive -Path $exeOut, "LICENSE", "README.md" -DestinationPath $zipOut -Force
+          Compress-Archive -Path $exeSrc, "LICENSE", "README.md" -DestinationPath $zipOut -Force
 
           $hashes = @(
             (Get-FileHash $exeOut -Algorithm SHA256),
@@ -58,32 +74,29 @@ jobs:
           }
           $hashes | Set-Content -Encoding ascii (Join-Path $outDir "SHA256SUMS.txt")
 
-          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "ver=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-
       - name: Generate artifact build provenance attestation
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: |
-            release-artifacts/klip.exe
+            release-artifacts/klip-*-windows-x64.exe
             release-artifacts/klip-*-windows-x64.zip
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
-          tag_name: ${{ steps.pkg.outputs.tag }}
-          name: "Klip ${{ steps.pkg.outputs.tag }}"
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: "Klip ${{ steps.ver.outputs.tag }}"
           generate_release_notes: true
           body: |
             Native Rust Windows 10/11 portable build (zero WebView2, ~7 MB).
 
             ### Download
-            - **`klip-${{ steps.pkg.outputs.tag }}-windows-x64.zip`** — Portable archive (`klip.exe` + `README.md` + `LICENSE`)
-            - **`klip.exe`** — Standalone executable (no installer or admin rights required)
+            - **`klip-${{ steps.ver.outputs.tag }}-windows-x64.zip`** — Portable archive (`klip.exe` + `README.md` + `LICENSE`)
+            - **`klip-${{ steps.ver.outputs.tag }}-windows-x64.exe`** — Standalone executable (no installer or admin rights required)
             - **`SHA256SUMS.txt`** — SHA-256 verification checksums
 
             See [CHANGELOG.md](https://github.com/Chanakun22/klip/blob/main/CHANGELOG.md) for full details.
           files: |
-            release-artifacts/klip.exe
+            release-artifacts/klip-*-windows-x64.exe
             release-artifacts/klip-*-windows-x64.zip
             release-artifacts/SHA256SUMS.txt
