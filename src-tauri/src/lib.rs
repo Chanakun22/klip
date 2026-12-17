@@ -368,9 +368,14 @@ fn install_panic_hook(data_dir: PathBuf) {
 }
 
 pub fn run() {
-    let data_dir = dirs::data_local_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("Klip");
+    let custom_data_dir = std::env::var_os("KLIP_DATA_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let data_dir = custom_data_dir.clone().unwrap_or_else(|| {
+        dirs::data_local_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("Klip")
+    });
     install_panic_hook(data_dir.clone());
 
     // Single-instance guard
@@ -387,12 +392,14 @@ pub fn run() {
     let first_run = !settings_path.exists();
     let mut initial_settings = load_settings(&settings_path);
     let desired_autostart = initial_settings.launch_at_startup;
-    match win32_telemetry::reconcile_autostart(desired_autostart) {
-        Ok(effective) => {
-            initial_settings.launch_at_startup = effective;
-        }
-        Err(e) => {
-            append_startup_log(&data_dir, &format!("autostart reconcile failed: {e}"));
+    if custom_data_dir.is_none() {
+        match win32_telemetry::reconcile_autostart(desired_autostart) {
+            Ok(effective) => {
+                initial_settings.launch_at_startup = effective;
+            }
+            Err(e) => {
+                append_startup_log(&data_dir, &format!("autostart reconcile failed: {e}"));
+            }
         }
     }
     if first_run || initial_settings.launch_at_startup != desired_autostart {
