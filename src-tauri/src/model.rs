@@ -106,6 +106,14 @@ fn default_retention_hours() -> u32 {
     24
 }
 
+fn default_font_size() -> String {
+    "medium".to_string()
+}
+
+fn default_language() -> String {
+    "system".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -128,6 +136,10 @@ pub struct AppSettings {
     pub launch_at_startup: bool,
     #[serde(default = "default_retention_hours")]
     pub retention_hours: u32,
+    #[serde(default = "default_font_size")]
+    pub font_size: String,
+    #[serde(default = "default_language")]
+    pub language: String,
 }
 
 impl Default for AppSettings {
@@ -153,6 +165,8 @@ impl Default for AppSettings {
             show_in_taskbar: false,
             launch_at_startup: true,
             retention_hours: default_retention_hours(),
+            font_size: default_font_size(),
+            language: default_language(),
         }
     }
 }

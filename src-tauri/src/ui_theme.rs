@@ -1,0 +1,664 @@
+use iced::widget::{button, container, pick_list, scrollable, text_input, toggler};
+use iced::{Background, Border, Color, Shadow, Theme};
+use windows::core::w;
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE,
+};
+
+#[derive(Debug, Clone, Copy)]
+pub struct Palette {
+    pub dark: bool,
+    pub shell_bg: Color,
+    pub sheet_bg: Color,
+    pub section_bg: Color,
+    pub elevated: Color,
+    pub hover: Color,
+    pub selected: Color,
+    pub active_pill: Color,
+    pub active_pill_bg: Color,
+    pub border_hairline: Color,
+    pub border_outer: Color,
+    pub text_primary: Color,
+    pub text_secondary: Color,
+    pub text_muted: Color,
+    pub accent: Color,
+    pub accent_hover: Color,
+    pub accent_soft: Color,
+    pub accent_text: Color,
+    pub danger: Color,
+    pub danger_soft: Color,
+    pub amber: Color,
+    pub amber_soft: Color,
+    pub code_bg: Color,
+    pub scrim: Color,
+}
+
+impl Palette {
+    pub fn light() -> Self {
+        Self {
+            dark: false,
+            shell_bg: Color::from_rgba8(248, 248, 250, 0.92),
+            sheet_bg: Color::from_rgba8(254, 254, 255, 0.98),
+            section_bg: Color::from_rgba8(255, 255, 255, 0.78),
+            elevated: Color::from_rgba8(0, 0, 0, 0.045),
+            hover: Color::from_rgba8(0, 0, 0, 0.06),
+            selected: Color::from_rgba8(0, 122, 255, 0.13),
+            active_pill: Color::from_rgba8(0, 0, 0, 0.09),
+            active_pill_bg: Color::from_rgba8(255, 255, 255, 0.98),
+            border_hairline: Color::from_rgba8(0, 0, 0, 0.075),
+            border_outer: Color::from_rgba8(0, 0, 0, 0.11),
+            text_primary: Color::from_rgb8(29, 29, 31),
+            text_secondary: Color::from_rgba8(29, 29, 31, 0.76),
+            text_muted: Color::from_rgba8(29, 29, 31, 0.64),
+            accent: Color::from_rgb8(0, 122, 255),
+            accent_hover: Color::from_rgb8(0, 102, 214),
+            accent_soft: Color::from_rgba8(0, 122, 255, 0.24),
+            accent_text: Color::from_rgb8(0, 96, 204),
+            danger: Color::from_rgb8(215, 0, 21),
+            danger_soft: Color::from_rgba8(215, 0, 21, 0.12),
+            amber: Color::from_rgb8(184, 98, 0),
+            amber_soft: Color::from_rgba8(255, 149, 0, 0.14),
+            code_bg: Color::from_rgba8(0, 0, 0, 0.045),
+            scrim: Color::from_rgba8(0, 0, 0, 0.32),
+        }
+    }
+
+    pub fn dark() -> Self {
+        Self {
+            dark: true,
+            shell_bg: Color::from_rgba8(26, 26, 29, 0.88),
+            sheet_bg: Color::from_rgba8(34, 34, 38, 0.97),
+            section_bg: Color::from_rgba8(255, 255, 255, 0.045),
+            elevated: Color::from_rgba8(255, 255, 255, 0.06),
+            hover: Color::from_rgba8(255, 255, 255, 0.085),
+            selected: Color::from_rgba8(10, 132, 255, 0.22),
+            active_pill: Color::from_rgba8(255, 255, 255, 0.15),
+            active_pill_bg: Color::from_rgba8(255, 255, 255, 0.16),
+            border_hairline: Color::from_rgba8(255, 255, 255, 0.085),
+            border_outer: Color::from_rgba8(255, 255, 255, 0.12),
+            text_primary: Color::from_rgb8(245, 245, 247),
+            text_secondary: Color::from_rgba8(245, 245, 247, 0.78),
+            text_muted: Color::from_rgba8(245, 245, 247, 0.62),
+            accent: Color::from_rgb8(10, 132, 255),
+            accent_hover: Color::from_rgb8(64, 156, 255),
+            accent_soft: Color::from_rgba8(10, 132, 255, 0.34),
+            accent_text: Color::from_rgb8(112, 188, 255),
+            danger: Color::from_rgb8(255, 92, 82),
+            danger_soft: Color::from_rgba8(255, 69, 58, 0.18),
+            amber: Color::from_rgb8(255, 214, 10),
+            amber_soft: Color::from_rgba8(255, 214, 10, 0.16),
+            code_bg: Color::from_rgba8(0, 0, 0, 0.30),
+            scrim: Color::from_rgba8(0, 0, 0, 0.48),
+        }
+    }
+
+    pub fn for_theme(theme: &str) -> Self {
+        if resolve_is_dark(theme) {
+            Self::dark()
+        } else {
+            Self::light()
+        }
+    }
+}
+
+pub fn is_windows_dark_mode() -> bool {
+    unsafe {
+        let mut hkey = HKEY::default();
+        let subkey = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey, 0, KEY_QUERY_VALUE, &mut hkey).is_err() {
+            return true;
+        }
+        let mut val: u32 = 1;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let ok = RegQueryValueExW(
+            hkey,
+            w!("AppsUseLightTheme"),
+            None,
+            None,
+            Some((&mut val as *mut u32).cast()),
+            Some(&mut size),
+        )
+        .is_ok();
+        let _ = RegCloseKey(hkey);
+        if ok {
+            val == 0
+        } else {
+            true
+        }
+    }
+}
+
+pub fn resolve_is_dark(theme: &str) -> bool {
+    match theme {
+        "light" => false,
+        "dark" => true,
+        _ => is_windows_dark_mode(),
+    }
+}
+
+pub fn shell_style(p: Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(p.shell_bg)),
+        border: Border {
+            color: p.border_outer,
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        text_color: Some(p.text_primary),
+        shadow: Shadow::default(),
+    }
+}
+
+pub fn sheet_style(p: Palette) -> impl Fn(&Theme) -> container::Style {
+    // IMPORTANT: Keep `shadow: Shadow::default()` (alpha = 0).
+    // In iced_tiny_skia 0.13.0 (`engine.rs:145`), `draw_quad` paints blurred shadows via
+    // `pixels.draw_pixmap(..., None)` WITHOUT `clip_mask`, causing partial-damage frames
+    // (hover, scrollbar drag, cursor blink) to stack translucent black over the whole sheet
+    // until the entire modal turns solid black.
+    move |_| container::Style {
+        background: Some(Background::Color(p.sheet_bg)),
+        border: Border {
+            color: p.border_outer,
+            width: 1.0,
+            radius: 11.0.into(),
+        },
+        text_color: Some(p.text_primary),
+        shadow: Shadow::default(),
+    }
+}
+
+pub fn search_box_style(p: Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(p.elevated)),
+        border: Border {
+            color: p.border_hairline,
+            width: 1.0,
+            radius: 9.0.into(),
+        },
+        text_color: Some(p.text_primary),
+        shadow: Shadow::default(),
+    }
+}
+
+pub fn search_input_style(p: Palette) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+    move |_, _| text_input::Style {
+        background: Background::Color(Color::TRANSPARENT),
+        border: Border::default(),
+        icon: p.text_muted,
+        placeholder: p.text_muted,
+        value: p.text_primary,
+        selection: p.accent_soft,
+    }
+}
+
+pub fn field_input_style(p: Palette) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+    move |_, status| {
+        let border_col = match status {
+            text_input::Status::Focused => p.accent,
+            _ => p.border_hairline,
+        };
+        text_input::Style {
+            background: Background::Color(p.elevated),
+            border: Border {
+                color: border_col,
+                width: 1.0,
+                radius: 7.0.into(),
+            },
+            icon: p.text_muted,
+            placeholder: p.text_muted,
+            value: p.text_primary,
+            selection: p.accent_soft,
+        }
+    }
+}
+
+pub fn icon_btn_style(
+    p: Palette,
+    active: bool,
+    danger: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let bg = if danger && matches!(status, button::Status::Hovered | button::Status::Pressed) {
+            p.danger_soft
+        } else if active {
+            p.accent_soft
+        } else if matches!(status, button::Status::Hovered) {
+            p.hover
+        } else if matches!(status, button::Status::Pressed) {
+            p.active_pill
+        } else {
+            Color::TRANSPARENT
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: if active { p.accent_text } else { p.text_secondary },
+            border: Border {
+                radius: 7.0.into(),
+                ..Default::default()
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+pub fn segmented_track_style(p: Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(p.elevated)),
+        border: Border {
+            color: p.border_hairline,
+            width: 1.0,
+            radius: 9.0.into(),
+        },
+        text_color: Some(p.text_primary),
+        shadow: Shadow::default(),
+    }
+}
+
+pub fn grouped_section_style(p: Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(p.section_bg)),
+        border: Border {
+            color: p.border_hairline,
+            width: 1.0,
+            radius: 10.0.into(),
+        },
+        text_color: Some(p.text_primary),
+        shadow: Shadow::default(),
+    }
+}
+
+pub fn token_pill_style(p: Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(p.elevated)),
+        border: Border {
+            color: p.border_hairline,
+            width: 1.0,
+            radius: 6.0.into(),
+        },
+        text_color: Some(p.text_primary),
+        shadow: Shadow::default(),
+    }
+}
+
+pub fn token_remove_btn_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(Background::Color(if hovered {
+                p.danger_soft
+            } else {
+                Color::TRANSPARENT
+            })),
+            text_color: if hovered { p.danger } else { p.text_muted },
+            border: Border {
+                radius: 4.0.into(),
+                ..Default::default()
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+pub fn status_bar_style(p: Palette, is_undo: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(if is_undo {
+            p.sheet_bg
+        } else {
+            p.elevated
+        })),
+        border: Border {
+            color: if is_undo {
+                p.border_outer
+            } else {
+                p.border_hairline
+            },
+            width: if is_undo { 1.0 } else { 0.0 },
+            radius: 8.0.into(),
+        },
+        text_color: Some(p.text_primary),
+        shadow: Shadow::default(),
+    }
+}
+
+pub fn filter_tab_style(
+    p: Palette,
+    selected: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let bg = if selected {
+            p.active_pill_bg
+        } else if matches!(status, button::Status::Hovered) {
+            p.hover
+        } else {
+            Color::TRANSPARENT
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: if selected {
+                p.text_primary
+            } else {
+                p.text_secondary
+            },
+            border: Border {
+                color: if selected {
+                    p.border_hairline
+                } else {
+                    Color::TRANSPARENT
+                },
+                width: if selected { 1.0 } else { 0.0 },
+                radius: 7.0.into(),
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+pub fn menu_item_style(
+    p: Palette,
+    danger: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let (bg, fg) = if danger {
+            if hovered {
+                (p.danger_soft, p.danger)
+            } else {
+                (Color::TRANSPARENT, p.danger)
+            }
+        } else if hovered {
+            (p.selected, p.text_primary)
+        } else {
+            (Color::TRANSPARENT, p.text_primary)
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: fg,
+            border: Border {
+                radius: 6.0.into(),
+                ..Default::default()
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+pub fn secondary_filter_pick_style(
+    p: Palette,
+    active: bool,
+) -> impl Fn(&Theme, pick_list::Status) -> pick_list::Style {
+    move |_, status| pick_list::Style {
+        text_color: if active {
+            p.accent_text
+        } else {
+            p.text_secondary
+        },
+        placeholder_color: p.text_secondary,
+        handle_color: if active { p.accent_text } else { p.text_muted },
+        background: Background::Color(if active {
+            p.accent_soft
+        } else if matches!(status, pick_list::Status::Hovered) {
+            p.hover
+        } else {
+            Color::TRANSPARENT
+        }),
+        border: Border {
+            color: if active {
+                p.accent_soft
+            } else {
+                Color::TRANSPARENT
+            },
+            width: if active { 1.0 } else { 0.0 },
+            radius: 6.0.into(),
+        },
+    }
+}
+
+pub fn action_btn_style(
+    p: Palette,
+    primary: bool,
+    danger: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let (bg, fg, border_col) = if primary {
+            let b = if matches!(status, button::Status::Hovered) {
+                p.accent_hover
+            } else {
+                p.accent
+            };
+            (b, Color::WHITE, Color::TRANSPARENT)
+        } else if danger {
+            (p.danger_soft, p.danger, p.danger)
+        } else {
+            let b = if matches!(status, button::Status::Hovered) {
+                p.hover
+            } else {
+                p.elevated
+            };
+            (b, p.text_primary, p.border_hairline)
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: fg,
+            border: Border {
+                color: border_col,
+                width: if primary { 0.0 } else { 1.0 },
+                radius: 7.0.into(),
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+pub fn apple_toggler_style(p: Palette) -> impl Fn(&Theme, toggler::Status) -> toggler::Style {
+    move |_, status| {
+        let is_on = matches!(
+            status,
+            toggler::Status::Active { is_toggled: true }
+                | toggler::Status::Hovered { is_toggled: true }
+        );
+        toggler::Style {
+            background: if is_on { p.accent } else { p.active_pill },
+            background_border_width: 0.0,
+            background_border_color: Color::TRANSPARENT,
+            foreground: Color::WHITE,
+            foreground_border_width: 0.0,
+            foreground_border_color: Color::TRANSPARENT,
+        }
+    }
+}
+
+pub fn pick_list_style(p: Palette) -> impl Fn(&Theme, pick_list::Status) -> pick_list::Style {
+    move |_, status| pick_list::Style {
+        text_color: p.text_primary,
+        placeholder_color: p.text_muted,
+        handle_color: p.text_secondary,
+        background: Background::Color(if matches!(status, pick_list::Status::Hovered) {
+            p.hover
+        } else {
+            p.elevated
+        }),
+        border: Border {
+            color: p.border_hairline,
+            width: 1.0,
+            radius: 7.0.into(),
+        },
+    }
+}
+
+pub fn pick_menu_style(p: Palette) -> impl Fn(&Theme) -> iced::overlay::menu::Style {
+    move |_| iced::overlay::menu::Style {
+        background: Background::Color(p.sheet_bg),
+        border: Border {
+            color: p.border_outer,
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        text_color: p.text_primary,
+        selected_text_color: Color::WHITE,
+        selected_background: Background::Color(p.accent),
+    }
+}
+
+pub fn thin_scrollbar_style(
+    p: Palette,
+) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style {
+    move |_, status| {
+        let scroller_color = match status {
+            scrollable::Status::Hovered { .. } | scrollable::Status::Dragged { .. } => {
+                p.text_secondary
+            }
+            _ => Color {
+                a: if p.dark { 0.24 } else { 0.22 },
+                ..p.text_primary
+            },
+        };
+        let rail = scrollable::Rail {
+            background: None,
+            border: Border::default(),
+            scroller: scrollable::Scroller {
+                color: scroller_color,
+                border: Border {
+                    radius: 3.0.into(),
+                    ..Default::default()
+                },
+            },
+        };
+        scrollable::Style {
+            container: container::Style::default(),
+            vertical_rail: rail,
+            horizontal_rail: rail,
+            gap: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn composite_over(fg: Color, bg: Color) -> Color {
+        let a = fg.a.clamp(0.0, 1.0);
+        Color {
+            r: fg.r * a + bg.r * (1.0 - a),
+            g: fg.g * a + bg.g * (1.0 - a),
+            b: fg.b * a + bg.b * (1.0 - a),
+            a: 1.0,
+        }
+    }
+
+    fn channel_lum(c: f32) -> f32 {
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn relative_luminance(c: Color) -> f32 {
+        0.2126 * channel_lum(c.r) + 0.7152 * channel_lum(c.g) + 0.0722 * channel_lum(c.b)
+    }
+
+    fn contrast_ratio(fg: Color, bg: Color) -> f32 {
+        let solid_fg = composite_over(fg, bg);
+        let l1 = relative_luminance(solid_fg);
+        let l2 = relative_luminance(bg);
+        let (hi, lo) = if l1 > l2 { (l1, l2) } else { (l2, l1) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn dark_and_light_palettes_meet_wcag_aa_text_contrast() {
+        for (name, p) in [("dark", Palette::dark()), ("light", Palette::light())] {
+            let base = Color { a: 1.0, ..p.shell_bg };
+            let selected_bg = composite_over(p.selected, base);
+
+            let primary_base = contrast_ratio(p.text_primary, base);
+            let secondary_base = contrast_ratio(p.text_secondary, base);
+            let muted_base = contrast_ratio(p.text_muted, base);
+            let muted_sel = contrast_ratio(p.text_muted, selected_bg);
+            let accent_base = contrast_ratio(p.accent_text, base);
+            let danger_base = contrast_ratio(p.danger, base);
+            let amber_base = contrast_ratio(p.amber, base);
+
+            assert!(
+                primary_base >= 7.0,
+                "{name}: text_primary contrast {primary_base:.2} < 7.0"
+            );
+            assert!(
+                secondary_base >= 4.5,
+                "{name}: text_secondary contrast {secondary_base:.2} < 4.5"
+            );
+            assert!(
+                muted_base >= 4.5,
+                "{name}: text_muted on shell_bg contrast {muted_base:.2} < 4.5"
+            );
+            assert!(
+                muted_sel >= 4.5,
+                "{name}: text_muted on selected contrast {muted_sel:.2} < 4.5"
+            );
+            assert!(
+                accent_base >= 4.5,
+                "{name}: accent_text contrast {accent_base:.2} < 4.5"
+            );
+            assert!(
+                danger_base >= 4.5,
+                "{name}: danger contrast {danger_base:.2} < 4.5"
+            );
+            assert!(
+                amber_base >= 3.0,
+                "{name}: amber icon contrast {amber_base:.2} < 3.0"
+            );
+        }
+    }
+
+    #[test]
+    fn no_non_zero_shadows_for_tiny_skia_damage_safety() {
+        for (name, p, theme) in [
+            ("dark", Palette::dark(), Theme::Dark),
+            ("light", Palette::light(), Theme::Light),
+        ] {
+            assert_eq!(
+                shell_style(p)(&theme).shadow.color.a,
+                0.0,
+                "{name}: shell_style must not set non-zero shadow"
+            );
+            assert_eq!(
+                sheet_style(p)(&theme).shadow.color.a,
+                0.0,
+                "{name}: sheet_style must not set non-zero shadow (iced_tiny_skia unclipped damage bug)"
+            );
+            assert_eq!(
+                grouped_section_style(p)(&theme).shadow.color.a,
+                0.0,
+                "{name}: grouped_section_style must not set non-zero shadow"
+            );
+            assert_eq!(
+                token_pill_style(p)(&theme).shadow.color.a,
+                0.0,
+                "{name}: token_pill_style must not set non-zero shadow"
+            );
+            for status in [
+                button::Status::Active,
+                button::Status::Hovered,
+                button::Status::Pressed,
+                button::Status::Disabled,
+            ] {
+                assert_eq!(
+                    filter_tab_style(p, true)(&theme, status).shadow.color.a,
+                    0.0,
+                    "{name}: filter_tab_style must not set non-zero shadow"
+                );
+                assert_eq!(
+                    action_btn_style(p, true, false)(&theme, status).shadow.color.a,
+                    0.0,
+                    "{name}: action_btn_style must not set non-zero shadow"
+                );
+                assert_eq!(
+                    token_remove_btn_style(p)(&theme, status).shadow.color.a,
+                    0.0,
+                    "{name}: token_remove_btn_style must not set non-zero shadow"
+                );
+            }
+        }
+    }
+}

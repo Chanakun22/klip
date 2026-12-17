@@ -632,16 +632,43 @@ fn convert_dib_bytes_to_png(dib: &[u8]) -> Option<Vec<u8>> {
     Some(png_out.into_inner())
 }
 
+pub(crate) fn is_surrogate_process_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    matches!(
+        stem,
+        "svchost"
+            | "applicationframehost"
+            | "runtimebroker"
+            | "dllhost"
+            | "csrss"
+            | "dwm"
+            | "sihost"
+            | "shellexperiencehost"
+            | "textinputhost"
+            | "searchhost"
+            | "startmenuexperiencehost"
+    )
+}
+
 unsafe fn get_source_app_info() -> (Option<String>, Option<String>) {
     let self_pid = GetCurrentProcessId();
+    let mut fallback_surrogate: Option<(Option<String>, Option<String>)> = None;
 
     // Prefer actual clipboard owner over foreground window so background/overlay producers
     // (e.g. ScreenClippingHost) are not misattributed to Klip or the underlying window.
+    // Skip Windows surrogate/broker processes (svchost, ApplicationFrameHost, etc.) so we
+    // resolve the real foreground app whenever possible.
     if let Ok(owner_hwnd) = GetClipboardOwner() {
         if !owner_hwnd.0.is_null() {
             let (app, title, pid) = query_hwnd_app_info(owner_hwnd);
-            if pid != 0 && pid != self_pid && app.is_some() {
-                return (app, title);
+            if pid != 0 && pid != self_pid {
+                if let Some(ref app_name) = app {
+                    if !is_surrogate_process_name(app_name) {
+                        return (app, title);
+                    }
+                    fallback_surrogate = Some((app, title));
+                }
             }
         }
     }
@@ -650,11 +677,15 @@ unsafe fn get_source_app_info() -> (Option<String>, Option<String>) {
     if !fg_hwnd.0.is_null() {
         let (app, title, pid) = query_hwnd_app_info(fg_hwnd);
         if pid != 0 && pid != self_pid {
-            return (app, title);
+            if let Some(ref app_name) = app {
+                if !is_surrogate_process_name(app_name) {
+                    return (app, title);
+                }
+            }
         }
     }
 
-    (None, None)
+    fallback_surrogate.unwrap_or((None, None))
 }
 
 unsafe fn query_hwnd_app_info(hwnd: HWND) -> (Option<String>, Option<String>, u32) {

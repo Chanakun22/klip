@@ -16,13 +16,13 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, RegisterHotKey, SendInput, UnregisterHotKey, HOT_KEY_MODIFIERS, INPUT,
     INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MOD_ALT, MOD_NOREPEAT, MOD_WIN,
-    VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_V,
+    VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
-    PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK,
-    KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN,
-    WM_SYSKEYUP, WM_USER,
+    PeekMessageW, PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+    HHOOK, KBDLLHOOKSTRUCT, MSG, PM_NOREMOVE, WH_KEYBOARD_LL, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_USER,
 };
 
 const WM_KLIP_TOGGLE: u32 = WM_USER + 101;
@@ -234,6 +234,8 @@ pub fn start_hotkey_listener(
         .name("klip-win32-hotkey".to_string())
         .spawn(|| unsafe {
             let tid = GetCurrentThreadId();
+            let mut init_msg = MSG::default();
+            let _ = PeekMessageW(&mut init_msg, None, 0, 0, PM_NOREMOVE);
             HOOK_THREAD_ID.store(tid, Ordering::SeqCst);
 
             // 1. Register fallback hotkey Alt+V via RegisterHotKey
@@ -363,18 +365,6 @@ unsafe extern "system" fn low_level_keyboard_proc(
         let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
         let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
         let ts = now_ms();
-
-        if kb.vkCode == VK_ESCAPE.0 as u32
-            && is_down
-            && crate::win32_overlay::is_visible()
-            && !crate::win32_overlay::is_active_mode()
-        {
-            let tid = HOOK_THREAD_ID.load(Ordering::Relaxed);
-            if tid != 0 {
-                let _ = PostThreadMessageW(tid, WM_KLIP_ESCAPE, WPARAM(0), LPARAM(0));
-            }
-            return LRESULT(1);
-        }
 
         if kb.vkCode == VK_LWIN.0 as u32 {
             LWIN_DOWN.store(is_down, Ordering::Relaxed);

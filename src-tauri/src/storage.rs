@@ -491,6 +491,99 @@ impl Storage {
         Ok(())
     }
 
+    /// Removes a clip row from SQLite and hot cache while deferring blob/thumb disk deletion
+    /// so the UI can offer an Apple-HIG Undo grace window without losing image/file assets.
+    pub fn soft_remove_clip(&self, id: i64) -> Result<Option<ClipItem>, String> {
+        let conn = self.conn.lock();
+        let existing = Self::get_by_id_locked(&conn, id)?;
+        if existing.is_some() {
+            conn.execute("DELETE FROM clips WHERE id = ?1", params![id])
+                .map_err(|e| format!("soft_remove_clip failed: {e}"))?;
+        }
+        drop(conn);
+
+        if existing.is_some() {
+            let mut cache = self.hot_cache.write();
+            if !cache.dirty {
+                cache.items.retain(|c| c.id != id);
+            }
+        }
+        Ok(existing)
+    }
+
+    /// Restores a previously soft-removed clip with its original metadata, pin state, and timestamps.
+    pub fn restore_clip(&self, item: &ClipItem) -> Result<ClipItem, String> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO clips (
+                content_hash, kind, text_content, html_content, preview_text,
+                blob_path, thumb_path, image_width, image_height, byte_size,
+                source_app, source_title, pinned, collection, created_at, updated_at, use_count
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5,
+                ?6, ?7, ?8, ?9, ?10,
+                ?11, ?12, ?13, ?14, ?15, ?16, ?17
+            )
+            ON CONFLICT(content_hash) DO UPDATE SET
+                pinned = MAX(pinned, excluded.pinned),
+                updated_at = MAX(updated_at, excluded.updated_at),
+                use_count = MAX(use_count, excluded.use_count)",
+            params![
+                item.content_hash,
+                item.kind.as_str(),
+                item.text_content,
+                item.html_content,
+                item.preview_text,
+                item.blob_path,
+                item.thumb_path,
+                item.image_width,
+                item.image_height,
+                item.byte_size as i64,
+                item.source_app,
+                item.source_title,
+                i64::from(item.pinned),
+                item.collection,
+                item.created_at,
+                item.updated_at,
+                item.use_count,
+            ],
+        )
+        .map_err(|e| format!("restore_clip failed: {e}"))?;
+
+        let restored: ClipItem = conn
+            .query_row(
+                "SELECT id, content_hash, kind, text_content, html_content, preview_text,
+                        blob_path, thumb_path, image_width, image_height, byte_size,
+                        source_app, source_title, pinned, collection, created_at, updated_at, use_count
+                 FROM clips WHERE content_hash = ?1",
+                params![item.content_hash],
+                row_to_clip,
+            )
+            .map_err(|e| format!("restore_clip lookup failed: {e}"))?;
+        drop(conn);
+
+        let mut cache = self.hot_cache.write();
+        if !cache.dirty {
+            let hot = to_hot_item(restored.clone());
+            if let Some(pos) = cache.items.iter().position(|c| c.id == hot.id) {
+                cache.items[pos] = hot;
+            } else {
+                cache.items.push(hot);
+            }
+            cache.sort_items();
+        }
+        Ok(restored)
+    }
+
+    /// Cleans up on-disk blob/thumb files once an Undo grace window expires without restore.
+    pub fn finalize_deleted_blobs(&self, blob_path: Option<&str>, thumb_path: Option<&str>) {
+        if blob_path.is_none() && thumb_path.is_none() {
+            return;
+        }
+        let conn = self.conn.lock();
+        Self::remove_unreferenced_blob_locked(&conn, blob_path, thumb_path);
+    }
+
     pub fn clear_unpinned(&self) -> Result<usize, String> {
         let conn = self.conn.lock();
         let mut stmt = conn

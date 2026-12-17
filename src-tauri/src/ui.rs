@@ -1,0 +1,4511 @@
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use iced::futures::channel::{mpsc as futures_mpsc, oneshot};
+use iced::futures::{SinkExt, StreamExt};
+use iced::keyboard::{self, key::Named, Key, Modifiers};
+use iced::widget::{
+    button, column, container, horizontal_space, image as iced_image, mouse_area, pick_list,
+    rich_text, row, scrollable, span, stack, text, text_input, toggler, vertical_space,
+};
+use iced::{
+    Alignment, Background, Border, Color, Element, Event, Font, Length, Padding, Subscription, Task,
+    Theme,
+};
+use parking_lot::Mutex;
+use raw_window_handle::RawWindowHandle;
+use windows::Win32::Foundation::HWND;
+
+use crate::i18n::{self, Lang};
+use crate::model::{
+    AppSettings, ClipItem, ClipKind, PerfMetrics, ProcessTreeMemory, SearchQuery,
+};
+use crate::transforms::apply_transform;
+use crate::ui_icons::{self, icon};
+use crate::ui_theme::{self, Palette};
+use crate::win32_overlay::OverlayKey;
+use crate::{
+    apply_apple_window_effects, position_window_for_settings, win32_clipboard, win32_hotkey,
+    win32_overlay, win32_telemetry, MainWinCmd, SharedRuntime, TrayHandles,
+};
+
+const MAX_IMAGE_CACHE: usize = 64;
+const ROW_SINGLE_LINE_HEIGHT: f32 = 54.0;
+const ROW_TWO_LINE_HEIGHT: f32 = 70.0;
+const ROW_LIST_SPACING: f32 = 3.0;
+const ROW_RIGHT_SLOT_WIDTH: f32 = 58.0;
+const UNDO_WINDOW_SECS: u64 = 5;
+const TOAST_DURATION_MS: u64 = 2200;
+const CLEAR_CONFIRM_SECS: u64 = 4;
+const HOVER_GUARD_MS: u64 = 240;
+
+const UI_FONT: Font = Font::with_name("Segoe UI");
+/// Uses `Weight::Bold` (700) rather than `Weight::Semibold` (600) because on Windows,
+/// `cosmic-text` falls back from `Segoe UI` (w600) to `Angsana New` for Thai glyphs
+/// (~24% narrower/smaller), whereas `Weight::Bold` (700) resolves cleanly to `Leelawadee UI Bold`
+/// matching `Leelawadee UI Regular` (w400).
+const UI_FONT_SEMIBOLD: Font = Font {
+    family: iced::font::Family::Name("Segoe UI"),
+    weight: iced::font::Weight::Bold,
+    ..Font::DEFAULT
+};
+const MONO_FONT: Font = Font::with_name("Cascadia Mono");
+const EXCLUDED_TOKEN_MAX_ROW_PX: f32 = 312.0;
+const EXCLUDED_INPUT_MAX_CHARS: usize = 36;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FontSizeChoice {
+    Small,
+    Medium,
+    Large,
+}
+
+impl FontSizeChoice {
+    pub const ALL: &'static [Self] = &[Self::Small, Self::Medium, Self::Large];
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "small" => Self::Small,
+            "large" => Self::Large,
+            _ => Self::Medium,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Small => "small",
+            Self::Medium => "medium",
+            Self::Large => "large",
+        }
+    }
+
+    pub fn scale(self) -> f32 {
+        match self {
+            Self::Small => 0.92,
+            Self::Medium => 1.0,
+            Self::Large => 1.10,
+        }
+    }
+
+    fn label(self, lang: Lang) -> &'static str {
+        let s = lang.strings();
+        match self {
+            Self::Small => s.font_small,
+            Self::Medium => s.font_medium,
+            Self::Large => s.font_large,
+        }
+    }
+}
+
+/// Semantic typographic ramp + proportional row geometry coupled to `FontSizeChoice`.
+#[derive(Debug, Clone, Copy)]
+pub struct TypeScale {
+    pub factor: f32,
+    pub micro: f32,
+    pub caption: f32,
+    pub label: f32,
+    pub body: f32,
+    pub code: f32,
+    pub heading: f32,
+    pub line_height: f32,
+    pub row_single: f32,
+    pub row_two: f32,
+}
+
+impl TypeScale {
+    pub fn from_choice(choice: FontSizeChoice) -> Self {
+        let f = choice.scale();
+        Self {
+            factor: f,
+            micro: (11.0 * f * 10.0).round() / 10.0,
+            caption: (11.8 * f * 10.0).round() / 10.0,
+            label: (12.8 * f * 10.0).round() / 10.0,
+            body: (13.8 * f * 10.0).round() / 10.0,
+            code: (12.8 * f * 10.0).round() / 10.0,
+            heading: (15.5 * f * 10.0).round() / 10.0,
+            line_height: 1.32,
+            row_single: (ROW_SINGLE_LINE_HEIGHT * f).round(),
+            row_two: (ROW_TWO_LINE_HEIGHT * f).round(),
+        }
+    }
+
+    pub fn for_setting(s: &str) -> Self {
+        Self::from_choice(FontSizeChoice::from_str(s))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LanguageChoice {
+    System,
+    Thai,
+    English,
+}
+
+impl LanguageChoice {
+    pub const ALL: &'static [Self] = &[Self::System, Self::Thai, Self::English];
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "th" => Self::Thai,
+            "en" => Self::English,
+            _ => Self::System,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Thai => "th",
+            Self::English => "en",
+        }
+    }
+
+    fn label(self, lang: Lang) -> &'static str {
+        let s = lang.strings();
+        match self {
+            Self::System => s.lang_system,
+            Self::Thai => s.lang_thai,
+            Self::English => s.lang_english,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LocalizedOption<T: Copy + PartialEq> {
+    value: T,
+    label: &'static str,
+}
+
+impl<T: Copy + PartialEq> LocalizedOption<T> {
+    fn new(value: T, label: &'static str) -> Self {
+        Self { value, label }
+    }
+}
+
+impl<T: Copy + PartialEq> std::fmt::Display for LocalizedOption<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label)
+    }
+}
+
+/// Smart constructor enforcing `UI_FONT` + `text::Shaping::Advanced` so Thai/complex scripts
+/// never regress to `.notdef` (tofu) glyphs when using `Segoe UI` with system font fallback.
+#[allow(clippy::disallowed_methods)]
+fn ui_text<'a>(content: impl text::IntoFragment<'a>) -> text::Text<'a> {
+    iced::widget::text(content)
+        .font(UI_FONT)
+        .shaping(text::Shaping::Advanced)
+}
+
+/// Smart constructor enforcing `UI_FONT` + `text::Shaping::Advanced` on both the closed
+/// pick-list button and its dropdown overlay menu.
+#[allow(clippy::disallowed_methods)]
+fn ui_pick_list<'a, T, L, V, M>(
+    options: L,
+    selected: Option<V>,
+    on_selected: impl Fn(T) -> M + 'a,
+) -> pick_list::PickList<'a, T, L, V, M>
+where
+    T: ToString + PartialEq + Clone + 'a,
+    L: std::borrow::Borrow<[T]> + 'a,
+    V: std::borrow::Borrow<T> + 'a,
+    M: Clone,
+{
+    iced::widget::pick_list(options, selected, on_selected)
+        .font(UI_FONT)
+        .text_shaping(text::Shaping::Advanced)
+}
+
+#[derive(Debug, Clone)]
+pub enum UiEvent {
+    Shown,
+    Hidden,
+    ClipboardUpdated,
+    SettingsChanged(AppSettings),
+    OpenSettings,
+    WheelDelta(f32, f32),
+    OverlayKey(OverlayKey),
+    Quit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterId {
+    All,
+    Pinned,
+    Kind(ClipKind),
+}
+
+#[cfg(test)]
+const PRIMARY_FILTERS: &[(FilterId, &str)] = &[
+    (FilterId::All, "ทั้งหมด"),
+    (FilterId::Pinned, "ปักหมุด"),
+    (FilterId::Kind(ClipKind::Text), "ข้อความ"),
+    (FilterId::Kind(ClipKind::Image), "รูปภาพ"),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecondaryKindChoice {
+    Code,
+    Link,
+    Color,
+    File,
+}
+
+impl SecondaryKindChoice {
+    const ALL: &'static [Self] = &[Self::Code, Self::Link, Self::Color, Self::File];
+
+    fn from_filter(f: FilterId) -> Option<Self> {
+        match f {
+            FilterId::Kind(ClipKind::Code) => Some(Self::Code),
+            FilterId::Kind(ClipKind::Link) => Some(Self::Link),
+            FilterId::Kind(ClipKind::Color) => Some(Self::Color),
+            FilterId::Kind(ClipKind::File) => Some(Self::File),
+            _ => None,
+        }
+    }
+
+    fn into_filter(self) -> FilterId {
+        match self {
+            Self::Code => FilterId::Kind(ClipKind::Code),
+            Self::Link => FilterId::Kind(ClipKind::Link),
+            Self::Color => FilterId::Kind(ClipKind::Color),
+            Self::File => FilterId::Kind(ClipKind::File),
+        }
+    }
+
+    fn label(self, lang: Lang) -> &'static str {
+        let s = lang.strings();
+        match self {
+            Self::Code => s.kind_code,
+            Self::Link => s.kind_link,
+            Self::Color => s.kind_color,
+            Self::File => s.kind_file,
+        }
+    }
+}
+
+impl std::fmt::Display for SecondaryKindChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Code => "โค้ด",
+            Self::Link => "ลิงก์",
+            Self::Color => "สี",
+            Self::File => "ไฟล์",
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemeChoice {
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeChoice {
+    const ALL: &'static [ThemeChoice] = &[
+        ThemeChoice::System,
+        ThemeChoice::Light,
+        ThemeChoice::Dark,
+    ];
+    fn from_str(s: &str) -> Self {
+        match s {
+            "light" => Self::Light,
+            "dark" => Self::Dark,
+            _ => Self::System,
+        }
+    }
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    fn label(self, lang: Lang) -> &'static str {
+        let s = lang.strings();
+        match self {
+            Self::System => s.theme_system,
+            Self::Light => s.theme_light,
+            Self::Dark => s.theme_dark,
+        }
+    }
+}
+
+impl std::fmt::Display for ThemeChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::System => "ตามระบบ Windows",
+            Self::Light => "สว่าง (Daylight)",
+            Self::Dark => "มืด (Carbon)",
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PosModeChoice {
+    Fixed,
+    Free,
+}
+
+impl PosModeChoice {
+    const ALL: &'static [PosModeChoice] = &[PosModeChoice::Fixed, PosModeChoice::Free];
+    fn from_str(s: &str) -> Self {
+        if s == "free" { Self::Free } else { Self::Fixed }
+    }
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Fixed => "fixed",
+            Self::Free => "free",
+        }
+    }
+
+    fn label(self, lang: Lang) -> &'static str {
+        let s = lang.strings();
+        match self {
+            Self::Fixed => s.pos_fixed,
+            Self::Free => s.pos_free,
+        }
+    }
+}
+
+impl std::fmt::Display for PosModeChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Fixed => "ล็อกตำแหน่ง (Fixed)",
+            Self::Free => "เคลื่อนย้ายอิสระ (Free)",
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnchorChoice {
+    BottomRight,
+    TopRight,
+    BottomLeft,
+    TopLeft,
+    Center,
+}
+
+impl AnchorChoice {
+    const ALL: &'static [AnchorChoice] = &[
+        Self::BottomRight,
+        Self::TopRight,
+        Self::BottomLeft,
+        Self::TopLeft,
+        Self::Center,
+    ];
+    fn from_str(s: &str) -> Self {
+        match s {
+            "top_right" => Self::TopRight,
+            "bottom_left" => Self::BottomLeft,
+            "top_left" => Self::TopLeft,
+            "center" => Self::Center,
+            _ => Self::BottomRight,
+        }
+    }
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::BottomRight => "bottom_right",
+            Self::TopRight => "top_right",
+            Self::BottomLeft => "bottom_left",
+            Self::TopLeft => "top_left",
+            Self::Center => "center",
+        }
+    }
+
+    fn label(self, lang: Lang) -> &'static str {
+        let s = lang.strings();
+        match self {
+            Self::BottomRight => s.anchor_bottom_right,
+            Self::TopRight => s.anchor_top_right,
+            Self::BottomLeft => s.anchor_bottom_left,
+            Self::TopLeft => s.anchor_top_left,
+            Self::Center => s.anchor_center,
+        }
+    }
+}
+
+impl std::fmt::Display for AnchorChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::BottomRight => "มุมขวาล่าง",
+            Self::TopRight => "มุมขวาบน",
+            Self::BottomLeft => "มุมซ้ายล่าง",
+            Self::TopLeft => "มุมซ้ายบน",
+            Self::Center => "กลางจอ",
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetentionChoice {
+    Hours24,
+    Days7,
+    Days30,
+    Never,
+}
+
+impl RetentionChoice {
+    const ALL: &'static [RetentionChoice] = &[
+        Self::Hours24,
+        Self::Days7,
+        Self::Days30,
+        Self::Never,
+    ];
+    fn from_hours(h: u32) -> Self {
+        match h {
+            168 => Self::Days7,
+            720 => Self::Days30,
+            0 => Self::Never,
+            _ => Self::Hours24,
+        }
+    }
+    fn hours(self) -> u32 {
+        match self {
+            Self::Hours24 => 24,
+            Self::Days7 => 168,
+            Self::Days30 => 720,
+            Self::Never => 0,
+        }
+    }
+
+    fn label(self, lang: Lang) -> &'static str {
+        let s = lang.strings();
+        match self {
+            Self::Hours24 => s.retention_24h,
+            Self::Days7 => s.retention_7d,
+            Self::Days30 => s.retention_30d,
+            Self::Never => s.retention_never,
+        }
+    }
+}
+
+impl std::fmt::Display for RetentionChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Hours24 => "24 ชั่วโมง",
+            Self::Days7 => "7 วัน",
+            Self::Days30 => "30 วัน",
+            Self::Never => "ไม่หมดอายุ",
+        })
+    }
+}
+
+/// Pure modal escape stack decision (unit-tested independently of Win32 / iced).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EscapeAction {
+    CloseContextMenu,
+    CloseQuickLook,
+    CloseSettings,
+    ClearQuery,
+    HideOverlay,
+}
+
+pub fn resolve_escape_action(
+    context_menu_open: bool,
+    quicklook_open: bool,
+    settings_open: bool,
+    has_query: bool,
+) -> EscapeAction {
+    if context_menu_open {
+        EscapeAction::CloseContextMenu
+    } else if quicklook_open {
+        EscapeAction::CloseQuickLook
+    } else if settings_open {
+        EscapeAction::CloseSettings
+    } else if has_query {
+        EscapeAction::ClearQuery
+    } else {
+        EscapeAction::HideOverlay
+    }
+}
+
+/// Pure hover-guard predicate: prevents stationary pointer from hijacking selection
+/// during keyboard navigation, scrolling, list reordering, or open modals.
+pub fn should_accept_hover(
+    now: Instant,
+    ignore_until: Option<Instant>,
+    any_overlay_open: bool,
+) -> bool {
+    if any_overlay_open {
+        return false;
+    }
+    !ignore_until.is_some_and(|until| now < until)
+}
+
+/// Prevents `Space` Quick Look invocation in Stage-2 from injecting a leading space into search.
+pub fn should_ignore_query_space(
+    prev_query: &str,
+    next_query: &str,
+    quicklook_open: bool,
+) -> bool {
+    quicklook_open || (prev_query.is_empty() && next_query == " ")
+}
+
+/// Parses comma/semicolon/newline-separated app names and merges them into `existing`,
+/// preserving order and deduplicating case-insensitively.
+pub fn parse_and_merge_excluded_apps(existing: &[String], raw: &str) -> Vec<String> {
+    let mut out = existing.to_vec();
+    for part in raw.split([',', ';', '\n', '\r']) {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !out.iter().any(|e| e.eq_ignore_ascii_case(trimmed)) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+fn truncate_token_label(label: &str, max_chars: usize) -> String {
+    let count = label.chars().count();
+    if count <= max_chars {
+        label.to_string()
+    } else {
+        let mut s: String = label.chars().take(max_chars.saturating_sub(1)).collect();
+        s.push('…');
+        s
+    }
+}
+
+/// Packs excluded-app tokens into rows that never exceed `max_row_px` inside the Settings card,
+/// avoiding horizontal overflow in `iced_tiny_skia`.
+pub fn pack_tokens_into_rows(tokens: &[String], max_row_px: f32) -> Vec<Vec<(usize, String)>> {
+    const PILL_CHROME_PX: f32 = 34.0;
+    const CHAR_WIDTH_PX: f32 = 7.2;
+    const GAP_PX: f32 = 6.0;
+    const MAX_LABEL_CHARS: usize = 22;
+
+    let mut rows: Vec<Vec<(usize, String)>> = Vec::new();
+    let mut cur_row: Vec<(usize, String)> = Vec::new();
+    let mut cur_width: f32 = 0.0;
+
+    for (idx, token) in tokens.iter().enumerate() {
+        let label = truncate_token_label(token, MAX_LABEL_CHARS);
+        let pill_w = (label.chars().count() as f32 * CHAR_WIDTH_PX + PILL_CHROME_PX).min(max_row_px);
+        let needed = if cur_row.is_empty() {
+            pill_w
+        } else {
+            GAP_PX + pill_w
+        };
+        if !cur_row.is_empty() && cur_width + needed > max_row_px {
+            rows.push(cur_row);
+            cur_row = Vec::new();
+            cur_width = 0.0;
+        }
+        cur_width += if cur_row.is_empty() {
+            pill_w
+        } else {
+            GAP_PX + pill_w
+        };
+        cur_row.push((idx, label));
+    }
+    if !cur_row.is_empty() {
+        rows.push(cur_row);
+    }
+    rows
+}
+
+#[derive(Debug, Clone)]
+struct PendingUndo {
+    seq: u64,
+    item: ClipItem,
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    WindowReady(iced::window::Id, isize),
+    BackendEvent(UiEvent),
+    IcedEvent(Event),
+    QueryChanged(String),
+    ClearQuery,
+    ActivateSearch,
+    SelectFilter(FilterId),
+    SelectSecondaryKind(SecondaryKindChoice),
+    HoverRow(usize),
+    PasteClip(i64, bool),
+    TransformPaste(i64, &'static str),
+    CopyOnly(i64, bool),
+    TogglePin(i64),
+    DeleteClip(i64),
+    UndoDelete,
+    ExpireUndo(u64),
+    OpenContextMenu(i64),
+    CloseContextMenu,
+    MenuHintEnter(&'static str),
+    MenuHintExit(&'static str),
+    OpenQuickLook(i64),
+    ToggleQuickLookSelected,
+    CloseTopOverlay,
+    OpenSettings,
+    TogglePause,
+    StartDrag,
+    // Settings draft mutations
+    SetPausedDraft(bool),
+    SetLaunchAtStartup(bool),
+    SetInterceptWinV(bool),
+    SetPastePlainDefault(bool),
+    SetShowInTaskbar(bool),
+    SetTheme(ThemeChoice),
+    SetLanguage(LanguageChoice),
+    SetFontSize(FontSizeChoice),
+    SetPosMode(PosModeChoice),
+    SetAnchor(AnchorChoice),
+    SetRetention(RetentionChoice),
+    SetMaxHistory(String),
+    ExcludedInputChanged(String),
+    AddExcludedApp,
+    RemoveExcludedApp(usize),
+    ResetWindowPos,
+    ClickClearUnpinned,
+    ResetClearConfirm(u64),
+    RefreshMemory,
+    SaveSettings,
+    ImageDecoded(String, Option<iced_image::Handle>),
+    ClearToast(u64),
+    Noop,
+}
+
+pub struct BootContext {
+    pub rt: Arc<SharedRuntime>,
+    pub ui_tx: futures_mpsc::UnboundedSender<UiEvent>,
+    pub ui_rx: Arc<Mutex<Option<futures_mpsc::UnboundedReceiver<UiEvent>>>>,
+    pub is_autostart: bool,
+}
+
+pub struct KlipIced {
+    rt: Arc<SharedRuntime>,
+    ui_tx: futures_mpsc::UnboundedSender<UiEvent>,
+    ui_rx: Arc<Mutex<Option<futures_mpsc::UnboundedReceiver<UiEvent>>>>,
+    is_autostart: bool,
+    window_id: Option<iced::window::Id>,
+    hwnd: isize,
+    tray: Option<TrayHandles>,
+
+    // Search & list
+    query: String,
+    active_filter: FilterId,
+    items: Vec<ClipItem>,
+    total_count: usize,
+    search_ms: f64,
+    selected_index: usize,
+    ignore_hover_until: Option<Instant>,
+    modifiers: Modifiers,
+    search_input_id: text_input::Id,
+    list_scroll_id: scrollable::Id,
+    quicklook_scroll_id: scrollable::Id,
+    settings_scroll_id: scrollable::Id,
+    error: Option<String>,
+
+    // Settings, overlays & undo
+    settings: AppSettings,
+    settings_open: bool,
+    settings_draft: AppSettings,
+    max_history_text: String,
+    excluded_input: String,
+    confirm_clear_until: Option<Instant>,
+    confirm_clear_seq: u64,
+    metrics: Option<PerfMetrics>,
+    proc_mem: Option<ProcessTreeMemory>,
+    quicklook_item: Option<ClipItem>,
+    context_menu_item: Option<ClipItem>,
+    hovered_menu_hint: Option<&'static str>,
+    pending_undo: Option<PendingUndo>,
+    undo_seq: u64,
+
+    // Theme, typography, language, toast & image cache
+    palette: Palette,
+    lang: Lang,
+    type_scale: TypeScale,
+    toast: Option<(u64, String)>,
+    toast_seq: u64,
+    image_cache: HashMap<String, iced_image::Handle>,
+    image_lru: VecDeque<String>,
+    image_pending: HashSet<String>,
+    image_failed: HashSet<String>,
+}
+
+/// Non-blocking one-shot delay task (never blocks the iced async executor thread).
+fn sleep_task<M: Send + 'static>(dur: Duration, msg: M) -> Task<M> {
+    Task::perform(
+        async move {
+            let (tx, rx) = oneshot::channel::<()>();
+            std::thread::spawn(move || {
+                std::thread::sleep(dur);
+                let _ = tx.send(());
+            });
+            let _ = rx.await;
+            msg
+        },
+        std::convert::identity,
+    )
+}
+
+impl KlipIced {
+    pub fn boot(boot: BootContext) -> (Self, Task<Message>) {
+        let settings = boot.rt.settings.read().clone();
+        let palette = Palette::for_theme(&settings.theme);
+        let lang = i18n::resolve_lang(&settings.language);
+        let type_scale = TypeScale::for_setting(&settings.font_size);
+        let max_history_text = settings.max_history_items.to_string();
+
+        let mut app = Self {
+            rt: boot.rt,
+            ui_tx: boot.ui_tx,
+            ui_rx: boot.ui_rx,
+            is_autostart: boot.is_autostart,
+            window_id: None,
+            hwnd: 0,
+            tray: None,
+            query: String::new(),
+            active_filter: FilterId::All,
+            items: Vec::new(),
+            total_count: 0,
+            search_ms: 0.0,
+            selected_index: 0,
+            ignore_hover_until: None,
+            modifiers: Modifiers::empty(),
+            search_input_id: text_input::Id::new("klip-search-input"),
+            list_scroll_id: scrollable::Id::new("klip-list-scroll"),
+            quicklook_scroll_id: scrollable::Id::new("klip-quicklook-scroll"),
+            settings_scroll_id: scrollable::Id::new("klip-settings-scroll"),
+            error: None,
+            settings_draft: settings.clone(),
+            settings,
+            settings_open: false,
+            max_history_text,
+            excluded_input: String::new(),
+            confirm_clear_until: None,
+            confirm_clear_seq: 0,
+            metrics: None,
+            proc_mem: None,
+            quicklook_item: None,
+            context_menu_item: None,
+            hovered_menu_hint: None,
+            pending_undo: None,
+            undo_seq: 0,
+            palette,
+            lang,
+            type_scale,
+            toast: None,
+            toast_seq: 0,
+            image_cache: HashMap::new(),
+            image_lru: VecDeque::new(),
+            image_pending: HashSet::new(),
+            image_failed: HashSet::new(),
+        };
+
+        let img_task = app.refresh_list(None);
+        app.refresh_metrics();
+
+        let init_win_task = iced::window::get_latest().and_then(|id| {
+            iced::window::run_with_handle(id, move |handle| {
+                let raw_hwnd = match handle.as_raw() {
+                    RawWindowHandle::Win32(h) => h.hwnd.get(),
+                    _ => 0,
+                };
+                Message::WindowReady(id, raw_hwnd)
+            })
+        });
+
+        (app, Task::batch([init_win_task, img_task]))
+    }
+
+    pub fn title(&self) -> String {
+        String::new()
+    }
+
+    pub fn theme(&self) -> Theme {
+        if self.palette.dark {
+            Theme::Dark
+        } else {
+            Theme::Light
+        }
+    }
+
+    pub fn style(&self, _theme: &Theme) -> iced::daemon::Appearance {
+        iced::daemon::Appearance {
+            background_color: Color::TRANSPARENT,
+            text_color: self.palette.text_primary,
+        }
+    }
+
+    pub fn subscription(&self) -> Subscription<Message> {
+        let rx_arc = self.ui_rx.clone();
+        let backend_sub = Subscription::run_with_id(
+            "klip-backend-events",
+            iced::stream::channel(64, move |mut output| async move {
+                let rx_opt = rx_arc.lock().take();
+                if let Some(mut rx) = rx_opt {
+                    while let Some(ev) = rx.next().await {
+                        if output.send(Message::BackendEvent(ev)).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                std::future::pending::<()>().await;
+            }),
+        );
+
+        Subscription::batch([iced::event::listen().map(Message::IcedEvent), backend_sub])
+    }
+
+    fn arm_hover_guard(&mut self, ms: u64) {
+        self.ignore_hover_until = Some(Instant::now() + Duration::from_millis(ms));
+    }
+
+    fn any_overlay_open(&self) -> bool {
+        self.context_menu_item.is_some() || self.quicklook_item.is_some() || self.settings_open
+    }
+
+    fn finalize_pending_undo(&mut self) {
+        if let Some(prev) = self.pending_undo.take() {
+            self.rt.storage.finalize_deleted_blobs(
+                prev.item.blob_path.as_deref(),
+                prev.item.thumb_path.as_deref(),
+            );
+        }
+    }
+
+    fn set_toast(&mut self, msg: impl Into<String>) -> Task<Message> {
+        self.toast_seq = self.toast_seq.wrapping_add(1);
+        let seq = self.toast_seq;
+        self.toast = Some((seq, msg.into()));
+        sleep_task(Duration::from_millis(TOAST_DURATION_MS), Message::ClearToast(seq))
+    }
+
+    fn request_image(&mut self, path: &str, max_dim: u32) -> Task<Message> {
+        let key = format!("{max_dim}:{path}");
+        if self.image_cache.contains_key(&key)
+            || self.image_pending.contains(&key)
+            || self.image_failed.contains(&key)
+        {
+            return Task::none();
+        }
+        self.image_pending.insert(key.clone());
+        let p = path.to_string();
+        Task::perform(
+            async move {
+                let handle = decode_image_handle(&p, max_dim);
+                (key, handle)
+            },
+            |(k, h)| Message::ImageDecoded(k, h),
+        )
+    }
+
+    fn clear_image_cache(&mut self) {
+        self.image_cache.clear();
+        self.image_lru.clear();
+        self.image_pending.clear();
+        self.image_failed.clear();
+    }
+
+    fn scroll_selected_into_view(&self) -> Task<Message> {
+        let y = compute_scroll_offset(&self.items, self.selected_index, self.type_scale);
+        scrollable::scroll_to(
+            self.list_scroll_id.clone(),
+            scrollable::AbsoluteOffset { x: 0.0, y },
+        )
+    }
+
+    fn refresh_list(&mut self, anchor_clip_id: Option<i64>) -> Task<Message> {
+        let q = SearchQuery {
+            query: self.query.clone(),
+            kind: match self.active_filter {
+                FilterId::Kind(k) => Some(k),
+                _ => None,
+            },
+            pinned_only: self.active_filter == FilterId::Pinned,
+            collection: None,
+            limit: 160,
+        };
+        match self.rt.storage.search(&q) {
+            Ok(resp) => {
+                self.error = None;
+                self.search_ms = resp.search_ms;
+                *self.rt.last_search_ms.lock() = resp.search_ms;
+                self.total_count = resp.total_count;
+                self.items = resp.items;
+                if self.items.is_empty() {
+                    self.selected_index = 0;
+                } else if let Some(aid) = anchor_clip_id {
+                    if let Some(pos) = self.items.iter().position(|c| c.id == aid) {
+                        self.selected_index = pos;
+                    } else {
+                        self.selected_index = self.selected_index.min(self.items.len() - 1);
+                    }
+                } else {
+                    self.selected_index = self.selected_index.min(self.items.len() - 1);
+                }
+
+                // Queue thumbnail decodes for up to 48 image/file clips across the list
+                // (filter BEFORE take so text clips at the top never starve image thumbnails below).
+                let thumb_paths: Vec<String> = self
+                    .items
+                    .iter()
+                    .filter_map(|item| {
+                        if item.kind == ClipKind::Image {
+                            item.thumb_path.as_deref().or(item.blob_path.as_deref())
+                        } else if item.kind == ClipKind::File {
+                            item.thumb_path.as_deref()
+                        } else {
+                            None
+                        }
+                        .map(str::to_string)
+                    })
+                    .take(48)
+                    .collect();
+                let mut tasks = Vec::with_capacity(thumb_paths.len());
+                for path in thumb_paths {
+                    tasks.push(self.request_image(&path, 96));
+                }
+                Task::batch(tasks)
+            }
+            Err(e) => {
+                self.error = Some(e);
+                Task::none()
+            }
+        }
+    }
+
+    fn refresh_metrics(&mut self) {
+        if let Ok((total_items, pinned_items, blob_bytes)) = self.rt.storage.counts_and_blob_bytes()
+        {
+            let (win_v_hook_active, fallback_hotkey_active) = win32_hotkey::status();
+            self.metrics = Some(PerfMetrics {
+                last_hotkey_to_visible_ms: *self.rt.last_hotkey_ms.lock(),
+                last_search_ms: *self.rt.last_search_ms.lock(),
+                total_items,
+                pinned_items,
+                blob_bytes,
+                win_v_hook_active,
+                fallback_hotkey_active,
+                capture_paused: self.settings.paused,
+            });
+        }
+    }
+
+    fn refresh_proc_mem(&mut self) {
+        let mem = win32_telemetry::collect_process_tree_memory();
+        let tip = win32_telemetry::format_tray_tooltip(&mem);
+        if let Some(ref tray) = self.tray {
+            tray.set_tooltip(tip);
+        }
+        self.proc_mem = Some(mem);
+    }
+
+    fn paste_clip(&mut self, id: i64, plain_only: bool) {
+        let use_plain = plain_only || self.settings.paste_as_plain_default;
+        let storage = self.rt.storage.clone();
+        let target_hwnd = *self.rt.last_foreground_hwnd.lock();
+        let was_active = win32_overlay::is_active_mode();
+
+        self.context_menu_item = None;
+        self.quicklook_item = None;
+        self.settings_open = false;
+        if self.hwnd != 0 {
+            win32_overlay::hide_overlay(HWND(self.hwnd as *mut _));
+        }
+        self.clear_image_cache();
+
+        std::thread::spawn(move || {
+            if let Ok(Some(item)) = storage.get_by_id(id) {
+                if win32_clipboard::write_clip_to_clipboard(&item, use_plain, None).is_ok() {
+                    let _ = storage.touch_used(id);
+                    let _ = win32_clipboard::focus_and_send_paste(target_hwnd, was_active);
+                }
+            }
+        });
+    }
+
+    fn transform_and_paste(&mut self, id: i64, transform: &'static str) {
+        let storage = self.rt.storage.clone();
+        let target_hwnd = *self.rt.last_foreground_hwnd.lock();
+        let was_active = win32_overlay::is_active_mode();
+
+        self.context_menu_item = None;
+        self.quicklook_item = None;
+        if self.hwnd != 0 {
+            win32_overlay::hide_overlay(HWND(self.hwnd as *mut _));
+        }
+        self.clear_image_cache();
+
+        std::thread::spawn(move || {
+            if let Ok(Some(item)) = storage.get_by_id(id) {
+                if let Some(text) = item.text_content.as_deref() {
+                    if let Ok(transformed) = apply_transform(text, transform) {
+                        if win32_clipboard::write_clip_to_clipboard(
+                            &item,
+                            true,
+                            Some(&transformed),
+                        )
+                        .is_ok()
+                        {
+                            let _ = storage.touch_used(id);
+                            let _ = win32_clipboard::focus_and_send_paste(target_hwnd, was_active);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    fn apply_and_save_settings(&mut self, next: AppSettings) {
+        win32_hotkey::set_intercept_win_v(next.intercept_win_v);
+        win32_telemetry::set_taskbar_anchor_visible(next.show_in_taskbar);
+        let _ = win32_telemetry::set_autostart_enabled(next.launch_at_startup);
+        self.rt.storage.set_retention_hours(next.retention_hours);
+
+        if let Ok(raw) = serde_json::to_string_pretty(&next) {
+            let _ = fs::write(&self.rt.settings_path, raw);
+        }
+        *self.rt.settings.write() = next.clone();
+        self.lang = i18n::resolve_lang(&next.language);
+        self.type_scale = TypeScale::for_setting(&next.font_size);
+        if let Some(ref tray) = self.tray {
+            tray.sync_labels(self.lang, next.paused);
+        }
+
+        if self.hwnd != 0 {
+            let hwnd = HWND(self.hwnd as *mut _);
+            apply_apple_window_effects(hwnd, &next.theme);
+            if win32_overlay::is_visible() {
+                position_window_for_settings(hwnd, &next);
+            }
+        }
+        self.palette = Palette::for_theme(&next.theme);
+        self.settings = next;
+        self.refresh_metrics();
+    }
+
+    /// Unified keyboard command reducer shared by Stage-1 non-activating hook and Stage-2 iced events.
+    fn handle_overlay_key(&mut self, key: OverlayKey) -> Task<Message> {
+        if key == OverlayKey::Escape {
+            match resolve_escape_action(
+                self.context_menu_item.is_some(),
+                self.quicklook_item.is_some(),
+                self.settings_open,
+                !self.query.is_empty(),
+            ) {
+                EscapeAction::CloseContextMenu => {
+                    self.context_menu_item = None;
+                }
+                EscapeAction::CloseQuickLook => {
+                    self.quicklook_item = None;
+                }
+                EscapeAction::CloseSettings => {
+                    self.settings_open = false;
+                    self.confirm_clear_until = None;
+                    self.palette = Palette::for_theme(&self.settings.theme);
+                    self.lang = i18n::resolve_lang(&self.settings.language);
+                    self.type_scale = TypeScale::for_setting(&self.settings.font_size);
+                    if self.hwnd != 0 && self.query.is_empty() {
+                        win32_overlay::demote_to_noactivate(HWND(self.hwnd as *mut _));
+                    }
+                }
+                EscapeAction::ClearQuery => {
+                    self.query.clear();
+                    self.selected_index = 0;
+                    self.arm_hover_guard(160);
+                    return self.refresh_list(None);
+                }
+                EscapeAction::HideOverlay => {
+                    if self.hwnd != 0 {
+                        win32_overlay::hide_overlay(HWND(self.hwnd as *mut _));
+                        self.clear_image_cache();
+                    }
+                }
+            }
+            return Task::none();
+        }
+
+        if self.settings_open {
+            return Task::none();
+        }
+
+        // If the Context Action Menu is open, route action keys to that target item.
+        if let Some(menu_item) = self.context_menu_item.clone() {
+            match key {
+                OverlayKey::Space => {
+                    self.context_menu_item = None;
+                    return self.update(Message::OpenQuickLook(menu_item.id));
+                }
+                OverlayKey::Enter { shift } => {
+                    self.paste_clip(menu_item.id, shift);
+                    return Task::none();
+                }
+                OverlayKey::Delete { .. } => {
+                    self.context_menu_item = None;
+                    return self.update(Message::DeleteClip(menu_item.id));
+                }
+                OverlayKey::CtrlP => {
+                    self.context_menu_item = None;
+                    return self.update(Message::TogglePin(menu_item.id));
+                }
+                OverlayKey::CtrlZ => {
+                    self.context_menu_item = None;
+                    return self.update(Message::UndoDelete);
+                }
+                _ => {
+                    self.context_menu_item = None;
+                }
+            }
+        }
+
+        match key {
+            OverlayKey::ArrowDown => {
+                if !self.items.is_empty() {
+                    self.arm_hover_guard(HOVER_GUARD_MS);
+                    self.selected_index = (self.selected_index + 1).min(self.items.len() - 1);
+                    let scroll = self.scroll_selected_into_view();
+                    if self.quicklook_item.is_some() {
+                        if let Some(item) = self.items.get(self.selected_index) {
+                            let id = item.id;
+                            let ql = self.update(Message::OpenQuickLook(id));
+                            return Task::batch([scroll, ql]);
+                        }
+                    }
+                    return scroll;
+                }
+            }
+            OverlayKey::ArrowUp => {
+                if !self.items.is_empty() {
+                    self.arm_hover_guard(HOVER_GUARD_MS);
+                    self.selected_index = self.selected_index.saturating_sub(1);
+                    let scroll = self.scroll_selected_into_view();
+                    if self.quicklook_item.is_some() {
+                        if let Some(item) = self.items.get(self.selected_index) {
+                            let id = item.id;
+                            let ql = self.update(Message::OpenQuickLook(id));
+                            return Task::batch([scroll, ql]);
+                        }
+                    }
+                    return scroll;
+                }
+            }
+            OverlayKey::Home => {
+                if !self.items.is_empty() {
+                    self.arm_hover_guard(HOVER_GUARD_MS);
+                    self.selected_index = 0;
+                    let scroll = self.scroll_selected_into_view();
+                    if self.quicklook_item.is_some() {
+                        let id = self.items[0].id;
+                        let ql = self.update(Message::OpenQuickLook(id));
+                        return Task::batch([scroll, ql]);
+                    }
+                    return scroll;
+                }
+            }
+            OverlayKey::End => {
+                if !self.items.is_empty() {
+                    self.arm_hover_guard(HOVER_GUARD_MS);
+                    self.selected_index = self.items.len() - 1;
+                    let scroll = self.scroll_selected_into_view();
+                    if self.quicklook_item.is_some() {
+                        let id = self.items[self.selected_index].id;
+                        let ql = self.update(Message::OpenQuickLook(id));
+                        return Task::batch([scroll, ql]);
+                    }
+                    return scroll;
+                }
+            }
+            OverlayKey::Space => {
+                return self.update(Message::ToggleQuickLookSelected);
+            }
+            OverlayKey::Enter { shift } => {
+                let target_id = self
+                    .quicklook_item
+                    .as_ref()
+                    .map(|c| c.id)
+                    .or_else(|| self.items.get(self.selected_index).map(|c| c.id));
+                if let Some(id) = target_id {
+                    self.paste_clip(id, shift);
+                }
+            }
+            OverlayKey::Delete { .. } => {
+                let target_id = self
+                    .quicklook_item
+                    .as_ref()
+                    .map(|c| c.id)
+                    .or_else(|| self.items.get(self.selected_index).map(|c| c.id));
+                if let Some(id) = target_id {
+                    return self.update(Message::DeleteClip(id));
+                }
+            }
+            OverlayKey::CtrlF => {
+                self.context_menu_item = None;
+                self.quicklook_item = None;
+                return self.update(Message::ActivateSearch);
+            }
+            OverlayKey::CtrlP => {
+                let target_id = self
+                    .quicklook_item
+                    .as_ref()
+                    .map(|c| c.id)
+                    .or_else(|| self.items.get(self.selected_index).map(|c| c.id));
+                if let Some(id) = target_id {
+                    return self.update(Message::TogglePin(id));
+                }
+            }
+            OverlayKey::CtrlZ => {
+                return self.update(Message::UndoDelete);
+            }
+            OverlayKey::CtrlComma => {
+                return self.update(Message::OpenSettings);
+            }
+            OverlayKey::CtrlDigit { digit, shift } => {
+                if let Some(item) = self.items.get((digit.saturating_sub(1)) as usize) {
+                    let id = item.id;
+                    self.paste_clip(id, shift);
+                }
+            }
+            OverlayKey::Escape => {}
+        }
+        Task::none()
+    }
+
+    fn wire_native_win32(&mut self, hwnd_isize: isize) {
+        let hwnd = HWND(hwnd_isize as *mut _);
+        win32_overlay::init_overlay(hwnd);
+        apply_apple_window_effects(hwnd, &self.settings.theme);
+        position_window_for_settings(hwnd, &self.settings);
+        win32_overlay::hide_overlay(hwnd);
+
+        let cmd_queue: Arc<Mutex<VecDeque<MainWinCmd>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let enqueue_cmd: Arc<dyn Fn(MainWinCmd) + Send + Sync> = {
+            let q = cmd_queue.clone();
+            Arc::new(move |cmd| {
+                q.lock().push_back(cmd);
+                win32_overlay::post_ui_wake();
+            })
+        };
+
+        // Main-thread Win32 command processor (runs inside WndProc even while SW_HIDE)
+        {
+            let q = cmd_queue.clone();
+            let rt_wake = self.rt.clone();
+            let tx_wake = self.ui_tx.clone();
+            win32_overlay::set_ui_wake_callback(Arc::new(move || {
+                let h = HWND(hwnd_isize as *mut _);
+                while let Some(cmd) = { q.lock().pop_front() } {
+                    match cmd {
+                        MainWinCmd::Toggle(triggered_at) => {
+                            if win32_overlay::is_visible() {
+                                win32_overlay::hide_overlay(h);
+                                let _ = tx_wake.unbounded_send(UiEvent::Hidden);
+                            } else {
+                                let fg = win32_overlay::resolve_paste_target_hwnd(
+                                    win32_clipboard::get_foreground_hwnd(),
+                                );
+                                *rt_wake.last_foreground_hwnd.lock() = fg;
+                                win32_overlay::set_last_target_hwnd(fg);
+                                let cur_settings = rt_wake.settings.read().clone();
+                                position_window_for_settings(h, &cur_settings);
+                                win32_overlay::show_noactivate(h);
+                                *rt_wake.last_hotkey_ms.lock() =
+                                    triggered_at.elapsed().as_secs_f64() * 1000.0;
+                                let _ = tx_wake.unbounded_send(UiEvent::Shown);
+                            }
+                        }
+                        MainWinCmd::Hide(_reason) => {
+                            if win32_overlay::is_visible() {
+                                win32_overlay::hide_overlay(h);
+                                let _ = tx_wake.unbounded_send(UiEvent::Hidden);
+                            }
+                        }
+                        MainWinCmd::OpenSettings => {
+                            if !win32_overlay::is_visible() {
+                                let fg = win32_overlay::resolve_paste_target_hwnd(
+                                    win32_clipboard::get_foreground_hwnd(),
+                                );
+                                *rt_wake.last_foreground_hwnd.lock() = fg;
+                                win32_overlay::set_last_target_hwnd(fg);
+                                let cur_settings = rt_wake.settings.read().clone();
+                                position_window_for_settings(h, &cur_settings);
+                                win32_overlay::show_noactivate(h);
+                            }
+                            win32_overlay::promote_to_active(h);
+                            let _ = tx_wake.unbounded_send(UiEvent::OpenSettings);
+                        }
+                        MainWinCmd::TogglePause => {
+                            let snapshot = {
+                                let mut s = rt_wake.settings.write();
+                                s.paused = !s.paused;
+                                s.clone()
+                            };
+                            if let Ok(raw) = serde_json::to_string_pretty(&snapshot) {
+                                let _ = fs::write(&rt_wake.settings_path, raw);
+                            }
+                            let _ = tx_wake.unbounded_send(UiEvent::SettingsChanged(snapshot));
+                        }
+                        MainWinCmd::Quit => {
+                            let _ = tx_wake.unbounded_send(UiEvent::Quit);
+                        }
+                    }
+                }
+            }));
+        }
+
+        // Persist free-mode window drag position
+        {
+            let rt_move = self.rt.clone();
+            let tx_move = self.ui_tx.clone();
+            win32_overlay::set_window_moved_callback(Arc::new(move |x, y| {
+                let snapshot = {
+                    let mut s = rt_move.settings.write();
+                    if s.window_position_mode != "free" {
+                        return;
+                    }
+                    s.saved_window_pos = Some((x, y));
+                    s.clone()
+                };
+                if let Ok(raw) = serde_json::to_string_pretty(&snapshot) {
+                    let _ = fs::write(&rt_move.settings_path, raw);
+                }
+                let _ = tx_move.unbounded_send(UiEvent::SettingsChanged(snapshot));
+            }));
+        }
+
+        // System Tray (owned on main UI thread)
+        if let Some(tray) = crate::build_tray(self.settings.paused, self.lang, enqueue_cmd.clone())
+        {
+            self.tray = Some(tray);
+        }
+
+        // Taskbar / Task Manager Apps anchor
+        {
+            let enq_act = enqueue_cmd.clone();
+            let enq_close = enqueue_cmd.clone();
+            win32_telemetry::init_taskbar_anchor(
+                self.settings.show_in_taskbar,
+                Arc::new(move || enq_act(MainWinCmd::Toggle(Instant::now()))),
+                Arc::new(move || enq_close(MainWinCmd::Quit)),
+            );
+        }
+
+        // Hover-to-scroll in Stage-1 WS_EX_NOACTIVATE
+        {
+            let tx_wheel = self.ui_tx.clone();
+            win32_overlay::set_wheel_callback(Arc::new(move |dx, dy| {
+                let _ = tx_wheel.unbounded_send(UiEvent::WheelDelta(dx as f32, dy as f32));
+            }));
+        }
+
+        // Stage-1 non-activating keyboard routing (Space Quick Look, Arrows, Enter, Esc, Ctrl+Z, etc.)
+        {
+            let tx_key = self.ui_tx.clone();
+            win32_overlay::set_key_callback(Arc::new(move |key| {
+                let _ = tx_key.unbounded_send(UiEvent::OverlayKey(key));
+            }));
+        }
+
+        // Out-of-focus dismiss watcher
+        {
+            let enq_dismiss = enqueue_cmd.clone();
+            win32_overlay::start_dismiss_watcher(Arc::new(move |reason| {
+                enq_dismiss(MainWinCmd::Hide(reason));
+            }));
+        }
+
+        // Clipboard listener
+        {
+            let tx_clip = self.ui_tx.clone();
+            let clip_ctx = Arc::new(crate::win32_clipboard::ClipboardContext {
+                storage: self.rt.storage.clone(),
+                settings: self.rt.settings.clone(),
+                on_new_clip: Arc::new(move |_clip| {
+                    if win32_overlay::is_visible() {
+                        let _ = tx_clip.unbounded_send(UiEvent::ClipboardUpdated);
+                    }
+                }),
+            });
+            win32_clipboard::start_clipboard_listener(clip_ctx);
+        }
+
+        // Hotkey listener (Win+V + Alt+V)
+        {
+            let enq_hk = enqueue_cmd.clone();
+            let tx_esc = self.ui_tx.clone();
+            win32_hotkey::start_hotkey_listener(
+                self.settings.intercept_win_v,
+                Arc::new(move |t| enq_hk(MainWinCmd::Toggle(t))),
+                Arc::new(move || {
+                    let _ = tx_esc.unbounded_send(UiEvent::OverlayKey(OverlayKey::Escape));
+                }),
+            );
+        }
+
+        // Show overlay once on manual launch (not `--autostart`)
+        if !self.is_autostart {
+            let enq_init = enqueue_cmd.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(160));
+                if !win32_overlay::is_visible() {
+                    enq_init(MainWinCmd::Toggle(Instant::now()));
+                }
+            });
+        }
+    }
+
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::WindowReady(id, raw_hwnd) => {
+                self.window_id = Some(id);
+                if raw_hwnd != 0 && self.hwnd == 0 {
+                    self.hwnd = raw_hwnd;
+                    self.wire_native_win32(raw_hwnd);
+                }
+                Task::none()
+            }
+            Message::BackendEvent(ev) => match ev {
+                UiEvent::Shown => {
+                    self.query.clear();
+                    self.active_filter = FilterId::All;
+                    self.selected_index = 0;
+                    self.context_menu_item = None;
+                    self.quicklook_item = None;
+                    self.settings_open = false;
+                    self.confirm_clear_until = None;
+                    self.arm_hover_guard(140);
+                    self.settings = self.rt.settings.read().clone();
+                    self.palette = Palette::for_theme(&self.settings.theme);
+                    let list_task = self.refresh_list(None);
+                    self.refresh_metrics();
+                    let scroll_top = scrollable::scroll_to(
+                        self.list_scroll_id.clone(),
+                        scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+                    );
+                    Task::batch([list_task, scroll_top])
+                }
+                UiEvent::Hidden => {
+                    self.context_menu_item = None;
+                    self.quicklook_item = None;
+                    self.settings_open = false;
+                    self.confirm_clear_until = None;
+                    self.clear_image_cache();
+                    Task::none()
+                }
+                UiEvent::ClipboardUpdated => {
+                    let t = self.refresh_list(None);
+                    self.refresh_metrics();
+                    t
+                }
+                UiEvent::SettingsChanged(s) => {
+                    self.settings = s.clone();
+                    self.settings_draft.paused = s.paused;
+                    self.settings_draft.saved_window_pos = s.saved_window_pos;
+                    self.lang = i18n::resolve_lang(&s.language);
+                    self.type_scale = TypeScale::for_setting(&s.font_size);
+                    if let Some(ref tray) = self.tray {
+                        tray.sync_labels(self.lang, s.paused);
+                    }
+                    self.palette = Palette::for_theme(&s.theme);
+                    self.refresh_metrics();
+                    Task::none()
+                }
+                UiEvent::OpenSettings => self.update(Message::OpenSettings),
+                UiEvent::WheelDelta(dx, dy) => {
+                    if self.context_menu_item.is_some() {
+                        Task::none()
+                    } else if self.settings_open {
+                        scrollable::scroll_by(
+                            self.settings_scroll_id.clone(),
+                            scrollable::AbsoluteOffset { x: dx, y: dy },
+                        )
+                    } else if self.quicklook_item.is_some() {
+                        scrollable::scroll_by(
+                            self.quicklook_scroll_id.clone(),
+                            scrollable::AbsoluteOffset { x: dx, y: dy },
+                        )
+                    } else {
+                        self.arm_hover_guard(80);
+                        scrollable::scroll_by(
+                            self.list_scroll_id.clone(),
+                            scrollable::AbsoluteOffset { x: dx, y: dy },
+                        )
+                    }
+                }
+                UiEvent::OverlayKey(key) => {
+                    if !win32_overlay::is_visible() {
+                        return Task::none();
+                    }
+                    self.handle_overlay_key(key)
+                }
+                UiEvent::Quit => {
+                    self.finalize_pending_undo();
+                    iced::exit()
+                }
+            },
+            Message::IcedEvent(Event::Keyboard(keyboard::Event::ModifiersChanged(m))) => {
+                self.modifiers = m;
+                Task::none()
+            }
+            Message::IcedEvent(Event::Keyboard(keyboard::Event::KeyPressed {
+                key,
+                modifiers,
+                ..
+            })) => {
+                self.modifiers = modifiers;
+                if !win32_overlay::is_visible() {
+                    return Task::none();
+                }
+
+                let ctrl = modifiers.control() || modifiers.command();
+                let shift = modifiers.shift();
+
+                if self.settings_open {
+                    if key == Key::Named(Named::Escape) {
+                        return self.handle_overlay_key(OverlayKey::Escape);
+                    }
+                    return Task::none();
+                }
+
+                let mapped = match key {
+                    Key::Named(Named::ArrowDown) => Some(OverlayKey::ArrowDown),
+                    Key::Named(Named::ArrowUp) => Some(OverlayKey::ArrowUp),
+                    Key::Named(Named::Home) if self.query.is_empty() => Some(OverlayKey::Home),
+                    Key::Named(Named::End) if self.query.is_empty() => Some(OverlayKey::End),
+                    Key::Named(Named::Enter) => Some(OverlayKey::Enter { shift }),
+                    Key::Named(Named::Space)
+                        if ctrl
+                            || self.query.is_empty()
+                            || self.quicklook_item.is_some()
+                            || self.context_menu_item.is_some() =>
+                    {
+                        Some(OverlayKey::Space)
+                    }
+                    Key::Named(Named::Escape) => Some(OverlayKey::Escape),
+                    Key::Named(Named::Delete)
+                        if shift
+                            || self.query.is_empty()
+                            || self.quicklook_item.is_some()
+                            || self.context_menu_item.is_some() =>
+                    {
+                        Some(OverlayKey::Delete { shift })
+                    }
+                    Key::Character(ref c) if ctrl => match c.to_ascii_lowercase().as_str() {
+                        "f" => Some(OverlayKey::CtrlF),
+                        "p" => Some(OverlayKey::CtrlP),
+                        "z" if self.pending_undo.is_some() && self.query.is_empty() => {
+                            Some(OverlayKey::CtrlZ)
+                        }
+                        "," => Some(OverlayKey::CtrlComma),
+                        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => c
+                            .parse::<u8>()
+                            .ok()
+                            .map(|digit| OverlayKey::CtrlDigit { digit, shift }),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+
+                if let Some(ov_key) = mapped {
+                    return self.handle_overlay_key(ov_key);
+                }
+                Task::none()
+            }
+            Message::IcedEvent(_) => Task::none(),
+            Message::QueryChanged(q) => {
+                if should_ignore_query_space(&self.query, &q, self.quicklook_item.is_some()) {
+                    return Task::none();
+                }
+                self.query = q;
+                self.selected_index = 0;
+                self.arm_hover_guard(160);
+                self.refresh_list(None)
+            }
+            Message::ClearQuery => {
+                self.query.clear();
+                self.selected_index = 0;
+                self.arm_hover_guard(160);
+                self.refresh_list(None)
+            }
+            Message::ActivateSearch => {
+                self.context_menu_item = None;
+                self.quicklook_item = None;
+                if self.hwnd != 0 {
+                    win32_overlay::promote_to_active(HWND(self.hwnd as *mut _));
+                }
+                text_input::focus(self.search_input_id.clone())
+            }
+            Message::SelectFilter(f) => {
+                self.active_filter = f;
+                self.selected_index = 0;
+                self.context_menu_item = None;
+                self.arm_hover_guard(180);
+                let list_task = self.refresh_list(None);
+                let scroll_top = scrollable::scroll_to(
+                    self.list_scroll_id.clone(),
+                    scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+                );
+                Task::batch([list_task, scroll_top])
+            }
+            Message::SelectSecondaryKind(choice) => {
+                self.update(Message::SelectFilter(choice.into_filter()))
+            }
+            Message::HoverRow(idx) => {
+                if self.selected_index != idx
+                    && should_accept_hover(
+                        Instant::now(),
+                        self.ignore_hover_until,
+                        self.any_overlay_open(),
+                    )
+                    && idx < self.items.len()
+                {
+                    self.selected_index = idx;
+                }
+                Task::none()
+            }
+            Message::PasteClip(id, explicit_plain) => {
+                let plain = explicit_plain || self.modifiers.shift();
+                self.paste_clip(id, plain);
+                Task::none()
+            }
+            Message::TransformPaste(id, tf) => {
+                self.transform_and_paste(id, tf);
+                Task::none()
+            }
+            Message::CopyOnly(id, plain) => {
+                self.context_menu_item = None;
+                match self.rt.storage.get_by_id(id) {
+                    Ok(Some(item)) => {
+                        match win32_clipboard::write_clip_to_clipboard(&item, plain, None) {
+                            Ok(()) => {
+                                let _ = self.rt.storage.touch_used(id);
+                                self.set_toast(self.lang.strings().toast_copied)
+                            }
+                            Err(e) => self.set_toast(format!(
+                                "{}: {e}",
+                                self.lang.strings().toast_copy_failed
+                            )),
+                        }
+                    }
+                    _ => self.set_toast(self.lang.strings().toast_item_not_found),
+                }
+            }
+            Message::TogglePin(id) => {
+                self.context_menu_item = None;
+                self.arm_hover_guard(HOVER_GUARD_MS);
+                match self.rt.storage.toggle_pin(id) {
+                    Ok(updated) => {
+                        let is_unpin_in_pinned =
+                            self.active_filter == FilterId::Pinned && !updated.pinned;
+                        if let Some(ref mut ql) = self.quicklook_item {
+                            if ql.id == id {
+                                ql.pinned = updated.pinned;
+                            }
+                        }
+                        let list_task =
+                            self.refresh_list(if is_unpin_in_pinned { None } else { Some(id) });
+                        self.refresh_metrics();
+                        let s = self.lang.strings();
+                        let toast_task = self.set_toast(if updated.pinned {
+                            s.toast_pinned
+                        } else {
+                            s.toast_unpinned
+                        });
+                        Task::batch([list_task, toast_task])
+                    }
+                    Err(e) => self.set_toast(format!(
+                        "{}: {e}",
+                        self.lang.strings().toast_pin_failed
+                    )),
+                }
+            }
+            Message::DeleteClip(id) => {
+                self.context_menu_item = None;
+                self.arm_hover_guard(HOVER_GUARD_MS);
+                self.finalize_pending_undo();
+                match self.rt.storage.soft_remove_clip(id) {
+                    Ok(Some(removed)) => {
+                        if self.quicklook_item.as_ref().is_some_and(|c| c.id == id) {
+                            self.quicklook_item = None;
+                        }
+                        self.undo_seq = self.undo_seq.wrapping_add(1);
+                        let seq = self.undo_seq;
+                        self.pending_undo = Some(PendingUndo { seq, item: removed });
+                        self.toast = None;
+                        let list_task = self.refresh_list(None);
+                        self.refresh_metrics();
+                        let expire_task = sleep_task(
+                            Duration::from_secs(UNDO_WINDOW_SECS),
+                            Message::ExpireUndo(seq),
+                        );
+                        Task::batch([list_task, expire_task])
+                    }
+                    Ok(None) => Task::none(),
+                    Err(e) => self.set_toast(format!(
+                        "{}: {e}",
+                        self.lang.strings().toast_delete_failed
+                    )),
+                }
+            }
+            Message::UndoDelete => {
+                let Some(pending) = self.pending_undo.take() else {
+                    return Task::none();
+                };
+                self.arm_hover_guard(HOVER_GUARD_MS);
+                match self.rt.storage.restore_clip(&pending.item) {
+                    Ok(restored) => {
+                        let list_task = self.refresh_list(Some(restored.id));
+                        self.refresh_metrics();
+                        let toast_task = self.set_toast(self.lang.strings().toast_restored);
+                        Task::batch([list_task, toast_task])
+                    }
+                    Err(e) => self.set_toast(format!(
+                        "{}: {e}",
+                        self.lang.strings().toast_restore_failed
+                    )),
+                }
+            }
+            Message::ExpireUndo(seq) => {
+                if self.pending_undo.as_ref().is_some_and(|u| u.seq == seq) {
+                    self.finalize_pending_undo();
+                }
+                Task::none()
+            }
+            Message::OpenContextMenu(id) => {
+                if let Some(pos) = self.items.iter().position(|c| c.id == id) {
+                    self.selected_index = pos;
+                }
+                let full = self
+                    .rt
+                    .storage
+                    .get_by_id(id)
+                    .ok()
+                    .flatten()
+                    .or_else(|| self.items.iter().find(|c| c.id == id).cloned());
+                self.context_menu_item = full;
+                self.hovered_menu_hint = None;
+                Task::none()
+            }
+            Message::CloseContextMenu => {
+                self.context_menu_item = None;
+                self.hovered_menu_hint = None;
+                Task::none()
+            }
+            Message::MenuHintEnter(hint) => {
+                self.hovered_menu_hint = Some(hint);
+                Task::none()
+            }
+            Message::MenuHintExit(hint) => {
+                if self.hovered_menu_hint == Some(hint) {
+                    self.hovered_menu_hint = None;
+                }
+                Task::none()
+            }
+            Message::OpenQuickLook(id) => {
+                self.context_menu_item = None;
+                let full = self
+                    .rt
+                    .storage
+                    .get_by_id(id)
+                    .ok()
+                    .flatten()
+                    .or_else(|| self.items.iter().find(|c| c.id == id).cloned());
+                if let Some(item) = full {
+                    let img_src = preview_image_path(&item).map(str::to_string);
+                    self.quicklook_item = Some(item);
+                    let scroll_top = scrollable::scroll_to(
+                        self.quicklook_scroll_id.clone(),
+                        scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+                    );
+                    if let Some(path) = img_src {
+                        let img_task = self.request_image(&path, 720);
+                        return Task::batch([scroll_top, img_task]);
+                    }
+                    return scroll_top;
+                }
+                Task::none()
+            }
+            Message::ToggleQuickLookSelected => {
+                self.context_menu_item = None;
+                if self.quicklook_item.is_some() {
+                    self.quicklook_item = None;
+                    Task::none()
+                } else if let Some(item) = self.items.get(self.selected_index) {
+                    let id = item.id;
+                    self.update(Message::OpenQuickLook(id))
+                } else {
+                    Task::none()
+                }
+            }
+            Message::CloseTopOverlay => {
+                if self.context_menu_item.is_some() {
+                    self.context_menu_item = None;
+                } else if self.quicklook_item.is_some() {
+                    self.quicklook_item = None;
+                } else if self.settings_open {
+                    self.settings_open = false;
+                    self.confirm_clear_until = None;
+                    self.palette = Palette::for_theme(&self.settings.theme);
+                    self.lang = i18n::resolve_lang(&self.settings.language);
+                    self.type_scale = TypeScale::for_setting(&self.settings.font_size);
+                    if self.hwnd != 0 && self.query.is_empty() {
+                        win32_overlay::demote_to_noactivate(HWND(self.hwnd as *mut _));
+                    }
+                }
+                Task::none()
+            }
+            Message::OpenSettings => {
+                self.context_menu_item = None;
+                self.quicklook_item = None;
+                self.settings_draft = self.settings.clone();
+                self.max_history_text = self.settings.max_history_items.to_string();
+                self.excluded_input.clear();
+                self.confirm_clear_until = None;
+                self.settings_open = true;
+                self.refresh_metrics();
+                self.refresh_proc_mem();
+                if self.hwnd != 0 {
+                    win32_overlay::promote_to_active(HWND(self.hwnd as *mut _));
+                }
+                scrollable::scroll_to(
+                    self.settings_scroll_id.clone(),
+                    scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+                )
+            }
+            Message::TogglePause => {
+                let mut next = self.settings.clone();
+                next.paused = !next.paused;
+                self.settings_draft.paused = next.paused;
+                let s = self.lang.strings();
+                let msg = if next.paused {
+                    s.toast_paused
+                } else {
+                    s.toast_resumed
+                };
+                self.apply_and_save_settings(next);
+                self.set_toast(msg)
+            }
+            Message::StartDrag => {
+                if let Some(id) = self.window_id {
+                    if self.hwnd != 0 {
+                        win32_overlay::promote_to_active(HWND(self.hwnd as *mut _));
+                    }
+                    iced::window::drag(id)
+                } else {
+                    Task::none()
+                }
+            }
+            Message::SetPausedDraft(v) => {
+                self.settings_draft.paused = v;
+                Task::none()
+            }
+            Message::SetLaunchAtStartup(v) => {
+                self.settings_draft.launch_at_startup = v;
+                Task::none()
+            }
+            Message::SetInterceptWinV(v) => {
+                self.settings_draft.intercept_win_v = v;
+                Task::none()
+            }
+            Message::SetPastePlainDefault(v) => {
+                self.settings_draft.paste_as_plain_default = v;
+                Task::none()
+            }
+            Message::SetShowInTaskbar(v) => {
+                self.settings_draft.show_in_taskbar = v;
+                Task::none()
+            }
+            Message::SetTheme(t) => {
+                self.settings_draft.theme = t.as_str().to_string();
+                self.palette = Palette::for_theme(&self.settings_draft.theme);
+                Task::none()
+            }
+            Message::SetLanguage(l) => {
+                self.settings_draft.language = l.as_str().to_string();
+                self.lang = i18n::resolve_lang(&self.settings_draft.language);
+                Task::none()
+            }
+            Message::SetFontSize(f) => {
+                self.settings_draft.font_size = f.as_str().to_string();
+                self.type_scale = TypeScale::for_setting(&self.settings_draft.font_size);
+                Task::none()
+            }
+            Message::SetPosMode(m) => {
+                self.settings_draft.window_position_mode = m.as_str().to_string();
+                Task::none()
+            }
+            Message::SetAnchor(a) => {
+                self.settings_draft.fixed_anchor = a.as_str().to_string();
+                Task::none()
+            }
+            Message::SetRetention(r) => {
+                self.settings_draft.retention_hours = r.hours();
+                Task::none()
+            }
+            Message::SetMaxHistory(s) => {
+                self.max_history_text = s.chars().filter(|c| c.is_ascii_digit()).take(5).collect();
+                Task::none()
+            }
+            Message::ExcludedInputChanged(s) => {
+                if s.contains([',', ';', '\n', '\r']) {
+                    let parts: Vec<&str> = s.split([',', ';', '\n', '\r']).collect();
+                    let trailing = parts.last().copied().unwrap_or("");
+                    let head_len = s.len().saturating_sub(trailing.len());
+                    let completed = &s[..head_len];
+                    self.settings_draft.excluded_apps = parse_and_merge_excluded_apps(
+                        &self.settings_draft.excluded_apps,
+                        completed,
+                    );
+                    self.excluded_input = trailing
+                        .trim_start()
+                        .chars()
+                        .take(EXCLUDED_INPUT_MAX_CHARS)
+                        .collect();
+                } else {
+                    self.excluded_input = s.chars().take(EXCLUDED_INPUT_MAX_CHARS).collect();
+                }
+                Task::none()
+            }
+            Message::AddExcludedApp => {
+                if !self.excluded_input.trim().is_empty() {
+                    self.settings_draft.excluded_apps = parse_and_merge_excluded_apps(
+                        &self.settings_draft.excluded_apps,
+                        &self.excluded_input,
+                    );
+                    self.excluded_input.clear();
+                }
+                Task::none()
+            }
+            Message::RemoveExcludedApp(idx) => {
+                if idx < self.settings_draft.excluded_apps.len() {
+                    self.settings_draft.excluded_apps.remove(idx);
+                }
+                Task::none()
+            }
+            Message::ResetWindowPos => {
+                self.settings_draft.saved_window_pos = None;
+                let mut next = self.settings.clone();
+                next.saved_window_pos = None;
+                if let Ok(raw) = serde_json::to_string_pretty(&next) {
+                    let _ = fs::write(&self.rt.settings_path, raw);
+                }
+                *self.rt.settings.write() = next.clone();
+                self.settings = next;
+                if self.hwnd != 0 && win32_overlay::is_visible() {
+                    position_window_for_settings(HWND(self.hwnd as *mut _), &self.settings_draft);
+                }
+                self.set_toast(self.lang.strings().toast_reset_pos)
+            }
+            Message::ClickClearUnpinned => {
+                let confirming = self
+                    .confirm_clear_until
+                    .is_some_and(|t| Instant::now() < t);
+                if !confirming {
+                    self.confirm_clear_seq = self.confirm_clear_seq.wrapping_add(1);
+                    let seq = self.confirm_clear_seq;
+                    self.confirm_clear_until =
+                        Some(Instant::now() + Duration::from_secs(CLEAR_CONFIRM_SECS));
+                    return sleep_task(
+                        Duration::from_secs(CLEAR_CONFIRM_SECS),
+                        Message::ResetClearConfirm(seq),
+                    );
+                }
+                self.confirm_clear_until = None;
+                self.finalize_pending_undo();
+                match self.rt.storage.clear_unpinned() {
+                    Ok(n) => {
+                        let list_task = self.refresh_list(None);
+                        self.refresh_metrics();
+                        let toast_task = self.set_toast(i18n::format_cleared_toast(self.lang, n));
+                        Task::batch([list_task, toast_task])
+                    }
+                    Err(e) => self.set_toast(format!(
+                        "{}: {e}",
+                        self.lang.strings().toast_clear_failed
+                    )),
+                }
+            }
+            Message::ResetClearConfirm(seq) => {
+                if self.confirm_clear_seq == seq {
+                    self.confirm_clear_until = None;
+                }
+                Task::none()
+            }
+            Message::RefreshMemory => {
+                self.refresh_proc_mem();
+                Task::none()
+            }
+            Message::SaveSettings => {
+                let mut next = self.settings_draft.clone();
+                next.max_history_items = self
+                    .max_history_text
+                    .trim()
+                    .parse::<usize>()
+                    .unwrap_or(5000)
+                    .clamp(100, 50_000);
+                if !self.excluded_input.trim().is_empty() {
+                    next.excluded_apps =
+                        parse_and_merge_excluded_apps(&next.excluded_apps, &self.excluded_input);
+                }
+                self.excluded_input.clear();
+                self.apply_and_save_settings(next);
+                self.settings_open = false;
+                self.confirm_clear_until = None;
+                if self.hwnd != 0 && self.query.is_empty() {
+                    win32_overlay::demote_to_noactivate(HWND(self.hwnd as *mut _));
+                }
+                let list_task = self.refresh_list(None);
+                let toast_task = self.set_toast(self.lang.strings().toast_settings_saved);
+                Task::batch([list_task, toast_task])
+            }
+            Message::ImageDecoded(key, handle) => {
+                self.image_pending.remove(&key);
+                match handle {
+                    Some(h) => {
+                        self.image_cache.insert(key.clone(), h);
+                        self.image_lru.push_back(key);
+                        while self.image_cache.len() > MAX_IMAGE_CACHE {
+                            if let Some(old) = self.image_lru.pop_front() {
+                                self.image_cache.remove(&old);
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    None => {
+                        self.image_failed.insert(key);
+                    }
+                }
+                Task::none()
+            }
+            Message::ClearToast(seq) => {
+                if self.toast.as_ref().is_some_and(|(s, _)| *s == seq) {
+                    self.toast = None;
+                }
+                Task::none()
+            }
+            Message::Noop => Task::none(),
+        }
+    }
+
+    pub fn view(&self) -> Element<'_, Message> {
+        let p = self.palette;
+
+        // Render Settings as a dedicated full-window screen (no stacked double-scrollbars,
+        // full 384px width for clean Thai labels & controls, zero wasted background layout).
+        if self.settings_open {
+            return self.view_settings_modal();
+        }
+
+        let mut shell_col = column![
+            self.view_header(),
+            self.view_filters(),
+            self.view_paused_banner(),
+            hairline(p),
+            self.view_clip_list(),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+        if let Some(status_bar) = self.view_status_banner() {
+            shell_col = shell_col.push(status_bar);
+        }
+
+        shell_col = shell_col.push(hairline(p)).push(self.view_footer());
+
+        let main_shell = container(shell_col)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(ui_theme::shell_style(p));
+
+        let mut layers: Vec<Element<'_, Message>> = vec![main_shell.into()];
+
+        if let Some(ref item) = self.quicklook_item {
+            layers.push(self.view_quicklook_modal(item));
+        }
+
+        if let Some(ref item) = self.context_menu_item {
+            layers.push(self.view_context_menu(item));
+        }
+
+        stack(layers).width(Length::Fill).height(Length::Fill).into()
+    }
+
+    fn view_header(&self) -> Element<'_, Message> {
+        let p = self.palette;
+        let ts = self.type_scale;
+        let s = self.lang.strings();
+        let is_free = self.settings.window_position_mode == "free";
+
+        let mut items: Vec<Element<'_, Message>> = Vec::new();
+        if is_free {
+            let grip = mouse_area(
+                container(icon(ui_icons::GRIP, 14.0, p.text_muted))
+                    .padding([5, 2])
+                    .center_y(Length::Fixed(28.0)),
+            )
+            .on_press(Message::StartDrag);
+            items.push(grip.into());
+        }
+
+        let search_input = text_input(s.search_placeholder, &self.query)
+            .id(self.search_input_id.clone())
+            .on_input(Message::QueryChanged)
+            .font(UI_FONT)
+            .size(ts.body)
+            .padding([4, 2])
+            .width(Length::Fill)
+            .style(ui_theme::search_input_style(p));
+
+        let mut search_row = row![
+            icon(ui_icons::SEARCH, 14.0, p.text_muted),
+            container(mouse_area(search_input).on_press(Message::ActivateSearch))
+                .width(Length::Fill)
+                .clip(true),
+        ]
+        .spacing(7)
+        .align_y(Alignment::Center);
+
+        if !self.query.is_empty() {
+            search_row = search_row.push(
+                button(icon(ui_icons::CLOSE, 12.0, p.text_secondary))
+                    .padding(6)
+                    .style(ui_theme::icon_btn_style(p, false, false))
+                    .on_press(Message::ClearQuery),
+            );
+        }
+
+        let search_box = container(search_row)
+            .padding([4, 10])
+            .width(Length::Fill)
+            .style(ui_theme::search_box_style(p));
+        items.push(search_box.into());
+
+        // Single clean Settings button (Pause lives in Settings + Tray + Paused Banner; Quick Look = Space)
+        let settings_btn = button(icon(
+            ui_icons::SETTINGS,
+            15.0,
+            if self.settings_open {
+                p.accent_text
+            } else {
+                p.text_secondary
+            },
+        ))
+        .padding(7)
+        .style(ui_theme::icon_btn_style(p, self.settings_open, false))
+        .on_press(Message::OpenSettings);
+
+        items.push(settings_btn.into());
+
+        let header_row = row(items).spacing(7).align_y(Alignment::Center);
+
+        container(header_row)
+            .padding(Padding {
+                top: 10.0,
+                right: 12.0,
+                bottom: 6.0,
+                left: 12.0,
+            })
+            .width(Length::Fill)
+            .into()
+    }
+
+    fn view_filters(&self) -> Element<'_, Message> {
+        let p = self.palette;
+        let ts = self.type_scale;
+        let lang = self.lang;
+        let s = lang.strings();
+        let secondary_active = SecondaryKindChoice::from_filter(self.active_filter);
+
+        let primary_filters: [(FilterId, &str); 4] = [
+            (FilterId::All, s.filter_all),
+            (FilterId::Pinned, s.filter_pinned),
+            (FilterId::Kind(ClipKind::Text), s.filter_text),
+            (FilterId::Kind(ClipKind::Image), s.filter_image),
+        ];
+
+        let mut segments: Vec<Element<'_, Message>> = primary_filters
+            .iter()
+            .map(|&(fid, label)| {
+                let selected = self.active_filter == fid;
+                button(
+                    ui_text(label)
+                        .font(if selected { UI_FONT_SEMIBOLD } else { UI_FONT })
+                        .size(ts.label)
+                        .line_height(ts.line_height)
+                        .shaping(text::Shaping::Advanced),
+                )
+                .padding([5, 8])
+                .style(ui_theme::filter_tab_style(p, selected))
+                .on_press(Message::SelectFilter(fid))
+                .into()
+            })
+            .collect();
+
+        let secondary_options: Vec<LocalizedOption<SecondaryKindChoice>> = SecondaryKindChoice::ALL
+            .iter()
+            .map(|&c| LocalizedOption::new(c, c.label(lang)))
+            .collect();
+        let secondary_selected = secondary_active.map(|c| LocalizedOption::new(c, c.label(lang)));
+
+        let secondary_picker = ui_pick_list(
+            secondary_options,
+            secondary_selected,
+            |opt| Message::SelectSecondaryKind(opt.value),
+        )
+        .placeholder(s.filter_more)
+        .font(UI_FONT)
+        .text_size(ts.label)
+        .text_shaping(text::Shaping::Advanced)
+        .padding([5, 8])
+        .style(ui_theme::secondary_filter_pick_style(
+            p,
+            secondary_active.is_some(),
+        ))
+        .menu_style(ui_theme::pick_menu_style(p));
+
+        segments.push(horizontal_space().into());
+        segments.push(secondary_picker.into());
+
+        let track = container(row(segments).spacing(2).align_y(Alignment::Center))
+            .padding(2)
+            .width(Length::Fill)
+            .style(ui_theme::segmented_track_style(p));
+
+        container(track)
+            .padding(Padding {
+                top: 2.0,
+                right: 12.0,
+                bottom: 8.0,
+                left: 12.0,
+            })
+            .width(Length::Fill)
+            .into()
+    }
+
+    fn view_paused_banner(&self) -> Element<'_, Message> {
+        if !self.settings.paused {
+            return container(vertical_space().height(0)).into();
+        }
+        let p = self.palette;
+        let ts = self.type_scale;
+        let s = self.lang.strings();
+        container(
+            row![
+                ui_text(s.paused_banner)
+                    .font(UI_FONT)
+                    .size(ts.caption)
+                    .line_height(ts.line_height)
+                    .color(p.amber)
+                    .shaping(text::Shaping::Advanced),
+                horizontal_space(),
+                button(
+                    ui_text(s.resume_capture_btn)
+                        .font(UI_FONT)
+                        .size(ts.micro)
+                        .line_height(ts.line_height)
+                        .shaping(text::Shaping::Advanced)
+                )
+                .padding([3, 9])
+                .style(ui_theme::action_btn_style(p, false, false))
+                .on_press(Message::TogglePause),
+            ]
+            .align_y(Alignment::Center),
+        )
+        .padding([5, 10])
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.amber_soft)),
+            ..Default::default()
+        })
+        .into()
+    }
+
+    /// Inline non-occluding status / Undo bar docked cleanly above footer (never blocks clicks).
+    fn view_status_banner(&self) -> Option<Element<'_, Message>> {
+        let p = self.palette;
+        let ts = self.type_scale;
+        let s = self.lang.strings();
+
+        if self.pending_undo.is_some() {
+            let bar = container(
+                row![
+                    ui_text(s.undo_deleted)
+                        .font(UI_FONT)
+                        .size(ts.caption)
+                        .line_height(ts.line_height)
+                        .color(p.text_primary)
+                        .shaping(text::Shaping::Advanced),
+                    horizontal_space(),
+                    button(
+                        row![
+                            icon(ui_icons::UNDO, 12.0, Color::WHITE),
+                            ui_text(s.undo_btn)
+                                .font(UI_FONT)
+                                .size(ts.caption)
+                                .line_height(ts.line_height)
+                                .color(Color::WHITE)
+                                .shaping(text::Shaping::Advanced),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([4, 10])
+                    .style(ui_theme::action_btn_style(p, true, false))
+                    .on_press(Message::UndoDelete),
+                ]
+                .align_y(Alignment::Center),
+            )
+            .padding([6, 10])
+            .width(Length::Fill)
+            .style(ui_theme::status_bar_style(p, true));
+
+            return Some(
+                container(bar)
+                    .padding(Padding {
+                        top: 4.0,
+                        right: 8.0,
+                        bottom: 4.0,
+                        left: 8.0,
+                    })
+                    .width(Length::Fill)
+                    .into(),
+            );
+        }
+
+        if let Some((_, ref msg)) = self.toast {
+            let bar = container(
+                ui_text(msg)
+                    .font(UI_FONT)
+                    .size(ts.caption)
+                    .line_height(ts.line_height)
+                    .color(p.text_secondary)
+                    .shaping(text::Shaping::Advanced),
+            )
+            .padding([5, 10])
+            .width(Length::Fill)
+            .center_x(Length::Fill)
+            .style(ui_theme::status_bar_style(p, false));
+
+            return Some(
+                container(bar)
+                    .padding(Padding {
+                        top: 3.0,
+                        right: 8.0,
+                        bottom: 3.0,
+                        left: 8.0,
+                    })
+                    .width(Length::Fill)
+                    .into(),
+            );
+        }
+
+        None
+    }
+
+    fn view_clip_list(&self) -> Element<'_, Message> {
+        let p = self.palette;
+        let ts = self.type_scale;
+        let s = self.lang.strings();
+
+        if let Some(ref err) = self.error {
+            return container(
+                column![
+                    ui_text(s.load_error_title)
+                        .font(UI_FONT)
+                        .size(ts.body)
+                        .line_height(ts.line_height)
+                        .color(p.danger)
+                        .shaping(text::Shaping::Advanced),
+                    ui_text(err)
+                        .font(UI_FONT)
+                        .size(ts.caption)
+                        .line_height(ts.line_height)
+                        .color(p.text_muted)
+                        .shaping(text::Shaping::Advanced),
+                ]
+                .spacing(6)
+                .align_x(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .into();
+        }
+
+        if self.items.is_empty() {
+            let (title, desc) = if self.active_filter == FilterId::Pinned && self.query.is_empty() {
+                (s.empty_pinned_title, s.empty_pinned_desc)
+            } else if !self.query.is_empty() {
+                (s.empty_search_title, s.empty_search_desc)
+            } else {
+                (s.empty_history_title, s.empty_history_desc)
+            };
+            return container(
+                column![
+                    ui_text(title)
+                        .font(UI_FONT)
+                        .size(ts.body)
+                        .line_height(ts.line_height)
+                        .color(p.text_primary)
+                        .shaping(text::Shaping::Advanced),
+                    ui_text(desc)
+                        .font(UI_FONT)
+                        .size(ts.caption)
+                        .line_height(ts.line_height)
+                        .color(p.text_muted)
+                        .shaping(text::Shaping::Advanced),
+                ]
+                .spacing(5)
+                .align_x(Alignment::Center),
+            )
+            .padding(20)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .into();
+        }
+
+        let rows: Vec<Element<'_, Message>> = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(idx, item)| self.view_clip_row(idx, item))
+            .collect();
+
+        scrollable(
+            column(rows)
+                .spacing(ROW_LIST_SPACING)
+                .padding(Padding {
+                    top: 6.0,
+                    right: 13.0,
+                    bottom: 8.0,
+                    left: 8.0,
+                })
+                .width(Length::Fill),
+        )
+        .id(self.list_scroll_id.clone())
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new()
+                .width(4)
+                .margin(2)
+                .scroller_width(4),
+        ))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(ui_theme::thin_scrollbar_style(p))
+        .into()
+    }
+
+    fn view_clip_row<'a>(&'a self, idx: usize, item: &'a ClipItem) -> Element<'a, Message> {
+        let p = self.palette;
+        let is_selected = idx == self.selected_index;
+
+        // Left thumbnail / color swatch / kind icon badge.
+        // IMPORTANT: Thumbnails are pre-cropped & rounded in RGBA during decode (`max_dim == 96`)
+        // and drawn with `ContentFit::Contain` WITHOUT `.clip(true)`. In iced 0.13's `tiny-skia`
+        // backend, nested `.clip(true)` or `ContentFit::Cover` inside a `scrollable` breaks clip
+        // intersection and causes raster images to bleed over the footer.
+        let left_badge: Element<'a, Message> = {
+            let thumb_path = if item.kind == ClipKind::Image {
+                item.thumb_path.as_deref().or(item.blob_path.as_deref())
+            } else if item.kind == ClipKind::File {
+                item.thumb_path.as_deref()
+            } else {
+                None
+            };
+            if let Some(path) = thumb_path {
+                let key = format!("96:{path}");
+                if let Some(handle) = self.image_cache.get(&key) {
+                    container(
+                        iced_image(handle.clone())
+                            .width(Length::Fixed(36.0))
+                            .height(Length::Fixed(36.0))
+                            .content_fit(iced::ContentFit::Contain),
+                    )
+                    .width(Length::Fixed(36.0))
+                    .height(Length::Fixed(36.0))
+                    .into()
+                } else {
+                    kind_badge_box(icon(ui_icons::IMAGE, 15.0, p.text_muted), p)
+                }
+            } else if item.kind == ClipKind::Color {
+                let swatch = parse_css_color(item.text_content.as_deref().unwrap_or(""))
+                    .unwrap_or(p.accent);
+                let dot = container(vertical_space().height(0))
+                    .width(Length::Fixed(18.0))
+                    .height(Length::Fixed(18.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(swatch)),
+                        border: Border {
+                            color: p.border_outer,
+                            width: 1.0,
+                            radius: 9.0.into(),
+                        },
+                        ..Default::default()
+                    });
+                kind_badge_box(dot, p)
+            } else {
+                let bytes = match item.kind {
+                    ClipKind::Code => ui_icons::CODE,
+                    ClipKind::Link => ui_icons::LINK,
+                    ClipKind::File => ui_icons::FOLDER,
+                    ClipKind::Image => ui_icons::IMAGE,
+                    _ => ui_icons::FILE_TEXT,
+                };
+                kind_badge_box(icon(bytes, 15.0, p.text_secondary), p)
+            }
+        };
+
+        // Title with search match highlighting (de-duplicated for image items)
+        let ts = self.type_scale;
+        let display_title = format_clip_title(item, self.lang);
+        let title_widget: Element<'a, Message> = build_highlighted_text(
+            &display_title,
+            &item.match_indices,
+            matches!(item.kind, ClipKind::Code | ClipKind::Color),
+            p,
+            ts,
+        );
+
+        // Metadata line (no duplicate dimensions; hides Windows surrogate hosts like svchost)
+        let meta_parts = build_clip_meta_parts(item, self.lang);
+        let meta_widget = ui_text(meta_parts.join(" · "))
+            .font(UI_FONT)
+            .size(ts.caption)
+            .line_height(ts.line_height)
+            .color(p.text_muted)
+            .wrapping(text::Wrapping::None)
+            .shaping(text::Shaping::Advanced);
+
+        // Left-click pastes; Right-click opens Context Action Menu.
+        // Whole-row mouse_area below handles hover across BOTH body and right_slot seamlessly.
+        let body_clickable = mouse_area(
+            row![
+                left_badge,
+                column![title_widget, meta_widget]
+                    .spacing(3)
+                    .width(Length::Fill),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        )
+        .on_press(Message::PasteClip(item.id, false))
+        .on_right_press(Message::OpenContextMenu(item.id));
+
+        // Fixed-width right slot -> ZERO layout shift on hover, clean Apple HIG icon buttons
+        let right_slot_content: Element<'a, Message> = if is_selected {
+            let pin_svg = if item.pinned {
+                ui_icons::PIN_FILLED
+            } else {
+                ui_icons::PIN
+            };
+            let pin_color = if item.pinned { p.amber } else { p.text_secondary };
+            let pin_btn = button(icon(pin_svg, 13.5, pin_color))
+                .padding(6)
+                .style(move |_, status| {
+                    let bg = match status {
+                        button::Status::Pressed => p.active_pill,
+                        button::Status::Hovered => p.hover,
+                        _ => Color::TRANSPARENT,
+                    };
+                    button::Style {
+                        background: Some(Background::Color(bg)),
+                        border: Border {
+                            radius: 7.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }
+                })
+                .on_press(Message::TogglePin(item.id));
+
+            let more_btn = button(icon(ui_icons::MORE, 14.0, p.text_secondary))
+                .padding(6)
+                .style(ui_theme::icon_btn_style(p, false, false))
+                .on_press(Message::OpenContextMenu(item.id));
+
+            row![pin_btn, more_btn]
+                .spacing(2)
+                .align_y(Alignment::Center)
+                .into()
+        } else {
+            let mut passive = row![horizontal_space()]
+                .spacing(6)
+                .align_y(Alignment::Center);
+            if item.pinned {
+                passive = passive.push(icon(ui_icons::PIN_FILLED, 11.5, p.amber));
+            }
+            if idx < 9 {
+                passive = passive.push(
+                    ui_text(format!("^{}", idx + 1))
+                        .font(MONO_FONT)
+                        .size(ts.micro)
+                        .color(p.text_muted),
+                );
+            }
+            passive.into()
+        };
+
+        let right_slot = container(right_slot_content)
+            .width(Length::Fixed(ROW_RIGHT_SLOT_WIDTH))
+            .align_x(iced::alignment::Horizontal::Right)
+            .align_y(iced::alignment::Vertical::Center);
+
+        let row_bg = if is_selected {
+            p.selected
+        } else {
+            Color::TRANSPARENT
+        };
+        let row_border = if is_selected {
+            p.accent_soft
+        } else {
+            Color::TRANSPARENT
+        };
+
+        mouse_area(
+            container(
+                row![body_clickable, right_slot]
+                    .spacing(6)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill),
+            )
+            .padding([8, 10])
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(row_bg)),
+                border: Border {
+                    color: row_border,
+                    width: 1.0,
+                    radius: 9.0.into(),
+                },
+                ..Default::default()
+            }),
+        )
+        .on_enter(Message::HoverRow(idx))
+        .on_move(move |_| Message::HoverRow(idx))
+        .into()
+    }
+
+    fn view_footer(&self) -> Element<'_, Message> {
+        let p = self.palette;
+        let ts = self.type_scale;
+        let s = self.lang.strings();
+        let status_label = if self.settings.paused {
+            s.footer_paused.to_string()
+        } else {
+            i18n::format_clip_count(self.lang, self.total_count, self.search_ms)
+        };
+        container(
+            row![
+                ui_text(status_label)
+                    .font(UI_FONT)
+                    .size(ts.micro)
+                    .line_height(ts.line_height)
+                    .color(if self.settings.paused {
+                        p.amber
+                    } else {
+                        p.text_muted
+                    })
+                    .shaping(text::Shaping::Advanced),
+                horizontal_space(),
+                ui_text(s.footer_shortcuts)
+                    .font(UI_FONT)
+                    .size(ts.micro)
+                    .line_height(ts.line_height)
+                    .color(p.text_muted)
+                    .shaping(text::Shaping::Advanced),
+            ]
+            .align_y(Alignment::Center),
+        )
+        .padding([7, 12])
+        .width(Length::Fill)
+        .into()
+    }
+
+    /// Apple HIG Context Action Menu: progressive disclosure for secondary + destructive actions.
+    fn view_context_menu<'a>(&'a self, item: &'a ClipItem) -> Element<'a, Message> {
+        let p = self.palette;
+        let ts = self.type_scale;
+        let lang = self.lang;
+        let s = lang.strings();
+        let preview_title: String = item
+            .preview_text
+            .chars()
+            .take(36)
+            .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
+            .collect();
+
+        let header = row![
+            column![
+                ui_text(preview_title)
+                    .font(UI_FONT)
+                    .size(ts.label)
+                    .line_height(ts.line_height)
+                    .color(p.text_primary)
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced),
+                ui_text(build_clip_meta_parts(item, lang).join(" · "))
+                    .font(UI_FONT)
+                    .size(ts.micro)
+                    .line_height(ts.line_height)
+                    .color(p.text_muted)
+                    .shaping(text::Shaping::Advanced),
+            ]
+            .spacing(1)
+            .width(Length::Fill),
+            button(icon(ui_icons::CLOSE, 12.5, p.text_secondary))
+                .padding(6)
+                .style(ui_theme::icon_btn_style(p, false, false))
+                .on_press(Message::CloseContextMenu),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        let paste_hint =
+            i18n::context_menu_paste_hint(lang, item.kind, self.settings.paste_as_plain_default);
+        let mut menu_rows: Vec<Element<'a, Message>> = vec![
+            header.into(),
+            hairline(p),
+            menu_action_row(
+                ui_icons::EYE,
+                s.menu_quicklook,
+                "Space",
+                s.menu_hint_quicklook,
+                false,
+                Message::OpenQuickLook(item.id),
+                p,
+                ts,
+            ),
+            menu_action_row(
+                ui_icons::RETURN_LEFT,
+                s.menu_paste_now,
+                "Enter",
+                paste_hint,
+                false,
+                Message::PasteClip(item.id, false),
+                p,
+                ts,
+            ),
+        ];
+
+        if item.kind != ClipKind::Image {
+            menu_rows.push(menu_action_row(
+                ui_icons::TYPE_TEXT,
+                s.menu_paste_plain,
+                "⇧Enter",
+                s.menu_hint_paste_plain,
+                false,
+                Message::PasteClip(item.id, true),
+                p,
+                ts,
+            ));
+        }
+
+        menu_rows.push(menu_action_row(
+            ui_icons::COPY,
+            s.menu_copy_only,
+            "",
+            s.menu_hint_copy_only,
+            false,
+            Message::CopyOnly(item.id, false),
+            p,
+            ts,
+        ));
+
+        let is_json = looks_like_json(item.text_content.as_deref());
+        let is_link = item.kind == ClipKind::Link;
+        if is_json || is_link {
+            menu_rows.push(hairline(p));
+            if is_json {
+                menu_rows.push(menu_action_row(
+                    ui_icons::BRACES,
+                    s.menu_format_json,
+                    "",
+                    s.menu_hint_format_json,
+                    false,
+                    Message::TransformPaste(item.id, "format_json"),
+                    p,
+                    ts,
+                ));
+            }
+            if is_link {
+                menu_rows.push(menu_action_row(
+                    ui_icons::LINK,
+                    s.menu_strip_utm,
+                    "",
+                    s.menu_hint_strip_utm,
+                    false,
+                    Message::TransformPaste(item.id, "strip_tracking_url"),
+                    p,
+                    ts,
+                ));
+            }
+        }
+
+        menu_rows.push(hairline(p));
+        menu_rows.push(menu_action_row(
+            if item.pinned {
+                ui_icons::PIN_OFF
+            } else {
+                ui_icons::PIN
+            },
+            if item.pinned { s.menu_unpin } else { s.menu_pin },
+            "Ctrl+P",
+            if item.pinned {
+                s.menu_hint_unpin
+            } else {
+                s.menu_hint_pin
+            },
+            false,
+            Message::TogglePin(item.id),
+            p,
+            ts,
+        ));
+
+        // Destructive action clearly separated by hairline + Apple red styling (Undoable via Ctrl+Z)
+        menu_rows.push(hairline(p));
+        menu_rows.push(menu_action_row(
+            ui_icons::TRASH,
+            s.menu_delete,
+            "Del",
+            s.menu_hint_delete,
+            true,
+            Message::DeleteClip(item.id),
+            p,
+            ts,
+        ));
+
+        // Contextual footer hint slot (fixed height => zero layout shift, zero occlusion, zero shadow)
+        let active_hint = self.hovered_menu_hint.unwrap_or(s.menu_hint_default);
+        menu_rows.push(hairline(p));
+        menu_rows.push(
+            container(
+                ui_text(active_hint)
+                    .size(ts.micro)
+                    .line_height(ts.line_height)
+                    .color(if self.hovered_menu_hint.is_some() {
+                        p.text_secondary
+                    } else {
+                        p.text_muted
+                    }),
+            )
+            .padding([3, 6])
+            .width(Length::Fill)
+            .height(Length::Fixed((32.0 * ts.factor).round()))
+            .align_y(Alignment::Center)
+            .into(),
+        );
+
+        let card = mouse_area(
+            container(column(menu_rows).spacing(4).width(Length::Fill))
+                .padding(10)
+                .width(Length::Fixed(274.0))
+                .style(ui_theme::sheet_style(p)),
+        )
+        .on_press(Message::Noop);
+
+        mouse_area(
+            container(card)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(p.scrim)),
+                    border: Border {
+                        radius: 8.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+        )
+        .on_press(Message::CloseContextMenu)
+        .into()
+    }
+
+    fn view_quicklook_modal<'a>(&'a self, item: &'a ClipItem) -> Element<'a, Message> {
+        let p = self.palette;
+        let ts = self.type_scale;
+        let lang = self.lang;
+        let s = lang.strings();
+        let mut meta_parts = Vec::with_capacity(4);
+        if let Some(app) = clean_app_name(item.source_app.as_deref()) {
+            meta_parts.push(app);
+        }
+        meta_parts.push(i18n::format_relative_time(lang, item.updated_at));
+        if item.byte_size > 0 {
+            meta_parts.push(format_bytes(item.byte_size as u64));
+        }
+        if let (Some(w), Some(h)) = (item.image_width, item.image_height) {
+            meta_parts.push(format!("{w}×{h}"));
+        }
+        let meta = meta_parts.join(" · ");
+
+        // Header: Metadata + Pin + Close (Delete is spatially isolated in the footer bar!)
+        let header = row![
+            ui_text(meta)
+                .font(UI_FONT)
+                .size(ts.caption)
+                .line_height(ts.line_height)
+                .color(p.text_secondary)
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced),
+            horizontal_space(),
+            button(icon(
+                if item.pinned {
+                    ui_icons::PIN_FILLED
+                } else {
+                    ui_icons::PIN
+                },
+                13.0,
+                if item.pinned { p.amber } else { p.text_secondary }
+            ))
+            .padding(5)
+            .style(ui_theme::icon_btn_style(p, item.pinned, false))
+            .on_press(Message::TogglePin(item.id)),
+            button(icon(ui_icons::CLOSE, 13.0, p.text_secondary))
+                .padding(5)
+                .style(ui_theme::icon_btn_style(p, false, false))
+                .on_press(Message::CloseTopOverlay),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center);
+
+        let body_content: Element<'a, Message> = if item.kind == ClipKind::Color {
+            let val = item.text_content.as_deref().unwrap_or("").trim();
+            let swatch = parse_css_color(val).unwrap_or(p.accent);
+            container(
+                column![
+                    container(vertical_space().height(0))
+                        .width(Length::Fixed(148.0))
+                        .height(Length::Fixed(94.0))
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(swatch)),
+                            border: Border {
+                                color: p.border_outer,
+                                width: 1.0,
+                                radius: 10.0.into(),
+                            },
+                            ..Default::default()
+                        }),
+                    ui_text(val)
+                        .font(MONO_FONT)
+                        .size(ts.heading)
+                        .color(p.text_primary),
+                ]
+                .spacing(10)
+                .align_x(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .center_x(Length::Fill)
+            .padding(20)
+            .into()
+        } else if let Some(path) = preview_image_path(item) {
+            let key = format!("720:{path}");
+            if let Some(handle) = self.image_cache.get(&key) {
+                container(
+                    iced_image(handle.clone())
+                        .width(Length::Fill)
+                        .content_fit(iced::ContentFit::Contain),
+                )
+                .width(Length::Fill)
+                .center_x(Length::Fill)
+                .into()
+            } else {
+                container(
+                    ui_text(s.quicklook_loading_image)
+                        .font(UI_FONT)
+                        .size(ts.label)
+                        .line_height(ts.line_height)
+                        .color(p.text_muted)
+                        .shaping(text::Shaping::Advanced),
+                )
+                .padding(20)
+                .center_x(Length::Fill)
+                .into()
+            }
+        } else {
+            let content = item.text_content.as_deref().unwrap_or(&item.preview_text);
+            let font = if item.kind == ClipKind::Code {
+                MONO_FONT
+            } else {
+                UI_FONT
+            };
+            container(
+                ui_text(content)
+                    .font(font)
+                    .size(if item.kind == ClipKind::Code {
+                        ts.code
+                    } else {
+                        ts.body
+                    })
+                    .line_height(ts.line_height)
+                    .color(p.text_primary)
+                    .shaping(text::Shaping::Advanced),
+            )
+            .padding(10)
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.code_bg)),
+                border: Border {
+                    radius: 8.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .into()
+        };
+
+        let mut actions = row![
+            button(
+                row![
+                    icon(ui_icons::RETURN_LEFT, 12.0, Color::WHITE),
+                    ui_text(s.quicklook_paste_now)
+                        .font(UI_FONT_SEMIBOLD)
+                        .size(ts.caption)
+                        .line_height(ts.line_height)
+                        .color(Color::WHITE)
+                        .shaping(text::Shaping::Advanced),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([6, 10])
+            .style(ui_theme::action_btn_style(p, true, false))
+            .on_press(Message::PasteClip(item.id, false)),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center);
+
+        if item.kind != ClipKind::Image {
+            actions = actions.push(
+                button(ui_text(s.quicklook_plain).font(UI_FONT).size(ts.caption))
+                    .padding([6, 8])
+                    .style(ui_theme::action_btn_style(p, false, false))
+                    .on_press(Message::PasteClip(item.id, true)),
+            );
+        }
+
+        actions = actions.push(
+            button(
+                row![
+                    icon(ui_icons::COPY, 12.0, p.text_primary),
+                    ui_text(s.quicklook_copy)
+                        .font(UI_FONT)
+                        .size(ts.caption)
+                        .line_height(ts.line_height)
+                        .shaping(text::Shaping::Advanced),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .padding([6, 8])
+            .style(ui_theme::action_btn_style(p, false, false))
+            .on_press(Message::CopyOnly(item.id, false)),
+        );
+
+        if looks_like_json(item.text_content.as_deref()) {
+            actions = actions.push(
+                button(ui_text(s.quicklook_json).font(UI_FONT).size(ts.caption))
+                    .padding([6, 8])
+                    .style(ui_theme::action_btn_style(p, false, false))
+                    .on_press(Message::TransformPaste(item.id, "format_json")),
+            );
+        }
+
+        if item.kind == ClipKind::Link {
+            actions = actions.push(
+                button(
+                    ui_text(s.quicklook_strip_utm)
+                        .font(UI_FONT)
+                        .size(ts.caption)
+                        .line_height(ts.line_height)
+                        .shaping(text::Shaping::Advanced),
+                )
+                .padding([6, 8])
+                .style(ui_theme::action_btn_style(p, false, false))
+                .on_press(Message::TransformPaste(item.id, "strip_tracking_url")),
+            );
+        }
+
+        // Push destructive Delete to the far right, isolated from Paste & Close
+        actions = actions.push(horizontal_space()).push(
+            button(icon(ui_icons::TRASH, 13.0, p.danger))
+                .padding(6)
+                .style(ui_theme::icon_btn_style(p, false, true))
+                .on_press(Message::DeleteClip(item.id)),
+        );
+
+        let nav_hint = ui_text(s.quicklook_nav_hint)
+            .font(UI_FONT)
+            .size(ts.micro)
+            .line_height(ts.line_height)
+            .color(p.text_muted)
+            .shaping(text::Shaping::Advanced);
+
+        let sheet = mouse_area(
+            container(
+                column![
+                    header,
+                    hairline(p),
+                    scrollable(
+                        container(body_content)
+                            .padding(Padding {
+                                top: 0.0,
+                                right: 10.0,
+                                bottom: 0.0,
+                                left: 0.0,
+                            })
+                            .width(Length::Fill),
+                    )
+                    .id(self.quicklook_scroll_id.clone())
+                    .direction(scrollable::Direction::Vertical(
+                        scrollable::Scrollbar::new()
+                            .width(4)
+                            .margin(2)
+                            .scroller_width(4),
+                    ))
+                    .height(Length::Fill)
+                    .width(Length::Fill)
+                    .style(ui_theme::thin_scrollbar_style(p)),
+                    hairline(p),
+                    actions,
+                    container(nav_hint)
+                        .width(Length::Fill)
+                        .center_x(Length::Fill),
+                ]
+                .spacing(7)
+                .width(Length::Fill)
+                .height(Length::Fill),
+            )
+            .padding(12)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(ui_theme::sheet_style(p)),
+        )
+        .on_press(Message::Noop);
+
+        mouse_area(
+            container(sheet)
+                .padding([16, 10])
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(p.scrim)),
+                    border: Border {
+                        radius: 8.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+        )
+        .on_press(Message::CloseTopOverlay)
+        .into()
+    }
+
+    fn view_settings_modal(&self) -> Element<'_, Message> {
+        let p = self.palette;
+        let ts = self.type_scale;
+        let lang = self.lang;
+        let s = lang.strings();
+
+        let header = row![
+            button(
+                ui_text(s.settings_back)
+                    .font(UI_FONT)
+                    .size(ts.label)
+                    .line_height(ts.line_height)
+                    .color(p.accent_text)
+                    .shaping(text::Shaping::Advanced),
+            )
+            .padding([4, 8])
+            .style(ui_theme::icon_btn_style(p, false, false))
+            .on_press(Message::CloseTopOverlay),
+            ui_text(s.settings_title)
+                .font(UI_FONT_SEMIBOLD)
+                .size(ts.heading)
+                .line_height(ts.line_height)
+                .color(p.text_primary)
+                .shaping(text::Shaping::Advanced),
+            horizontal_space(),
+            button(icon(ui_icons::CLOSE, 14.0, p.text_secondary))
+                .padding(6)
+                .style(ui_theme::icon_btn_style(p, false, false))
+                .on_press(Message::CloseTopOverlay),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        let pos_mode = PosModeChoice::from_str(&self.settings_draft.window_position_mode);
+        let pos_extra: Element<'_, Message> = if pos_mode == PosModeChoice::Fixed {
+            let anchor_opts: Vec<LocalizedOption<AnchorChoice>> = AnchorChoice::ALL
+                .iter()
+                .map(|&a| LocalizedOption::new(a, a.label(lang)))
+                .collect();
+            let anchor_cur = AnchorChoice::from_str(&self.settings_draft.fixed_anchor);
+            setting_row_widget(
+                s.setting_anchor_title,
+                s.setting_anchor_hint,
+                ui_pick_list(
+                    anchor_opts,
+                    Some(LocalizedOption::new(anchor_cur, anchor_cur.label(lang))),
+                    |opt| Message::SetAnchor(opt.value),
+                )
+                .font(UI_FONT)
+                .text_size(ts.label)
+                .text_shaping(text::Shaping::Advanced)
+                .style(ui_theme::pick_list_style(p))
+                .menu_style(ui_theme::pick_menu_style(p)),
+                p,
+                ts,
+            )
+        } else {
+            setting_row_widget(
+                s.setting_reset_pos_title,
+                s.setting_reset_pos_hint,
+                button(
+                    ui_text(s.setting_reset_pos_btn)
+                        .font(UI_FONT)
+                        .size(ts.caption)
+                        .line_height(ts.line_height)
+                        .shaping(text::Shaping::Advanced),
+                )
+                .padding([5, 10])
+                .style(ui_theme::action_btn_style(p, false, false))
+                .on_press(Message::ResetWindowPos),
+                p,
+                ts,
+            )
+        };
+
+        let confirming = self
+            .confirm_clear_until
+            .is_some_and(|t| Instant::now() < t);
+
+        let stats_summary = match (&self.metrics, &self.proc_mem) {
+            (Some(m), Some(mem)) => i18n::format_stats_summary(
+                lang,
+                m.total_items,
+                m.pinned_items,
+                &format_bytes(m.blob_bytes),
+                Some(mem.total_private_ws_bytes as f64 / 1_048_576.0),
+            ),
+            (Some(m), None) => i18n::format_stats_summary(
+                lang,
+                m.total_items,
+                m.pinned_items,
+                &format_bytes(m.blob_bytes),
+                None,
+            ),
+            _ => s.stats_loading.to_string(),
+        };
+
+        // Apple System Settings style inset grouped sections
+        let general_section = settings_group(
+            s.settings_group_general,
+            column![
+                setting_toggle_row(
+                    s.setting_pause_title,
+                    s.setting_pause_hint,
+                    self.settings_draft.paused,
+                    Message::SetPausedDraft,
+                    p,
+                    ts,
+                ),
+                hairline(p),
+                setting_toggle_row(
+                    s.setting_autostart_title,
+                    s.setting_autostart_hint,
+                    self.settings_draft.launch_at_startup,
+                    Message::SetLaunchAtStartup,
+                    p,
+                    ts,
+                ),
+                hairline(p),
+                setting_toggle_row(
+                    s.setting_win_v_title,
+                    s.setting_win_v_hint,
+                    self.settings_draft.intercept_win_v,
+                    Message::SetInterceptWinV,
+                    p,
+                    ts,
+                ),
+                hairline(p),
+                setting_toggle_row(
+                    s.setting_plain_default_title,
+                    s.setting_plain_default_hint,
+                    self.settings_draft.paste_as_plain_default,
+                    Message::SetPastePlainDefault,
+                    p,
+                    ts,
+                ),
+            ]
+            .spacing(8),
+            p,
+            ts,
+        );
+
+        let lang_opts: Vec<LocalizedOption<LanguageChoice>> = LanguageChoice::ALL
+            .iter()
+            .map(|&l| LocalizedOption::new(l, l.label(lang)))
+            .collect();
+        let lang_cur = LanguageChoice::from_str(&self.settings_draft.language);
+
+        let font_opts: Vec<LocalizedOption<FontSizeChoice>> = FontSizeChoice::ALL
+            .iter()
+            .map(|&f| LocalizedOption::new(f, f.label(lang)))
+            .collect();
+        let font_cur = FontSizeChoice::from_str(&self.settings_draft.font_size);
+
+        let theme_opts: Vec<LocalizedOption<ThemeChoice>> = ThemeChoice::ALL
+            .iter()
+            .map(|&t| LocalizedOption::new(t, t.label(lang)))
+            .collect();
+        let theme_cur = ThemeChoice::from_str(&self.settings_draft.theme);
+
+        let pos_opts: Vec<LocalizedOption<PosModeChoice>> = PosModeChoice::ALL
+            .iter()
+            .map(|&m| LocalizedOption::new(m, m.label(lang)))
+            .collect();
+
+        let appearance_section = settings_group(
+            s.settings_group_appearance,
+            column![
+                setting_row_widget(
+                    s.setting_language_title,
+                    s.setting_language_hint,
+                    ui_pick_list(
+                        lang_opts,
+                        Some(LocalizedOption::new(lang_cur, lang_cur.label(lang))),
+                        |opt| Message::SetLanguage(opt.value),
+                    )
+                    .font(UI_FONT)
+                    .text_size(ts.label)
+                    .text_shaping(text::Shaping::Advanced)
+                    .style(ui_theme::pick_list_style(p))
+                    .menu_style(ui_theme::pick_menu_style(p)),
+                    p,
+                    ts,
+                ),
+                hairline(p),
+                setting_row_widget(
+                    s.setting_font_size_title,
+                    s.setting_font_size_hint,
+                    ui_pick_list(
+                        font_opts,
+                        Some(LocalizedOption::new(font_cur, font_cur.label(lang))),
+                        |opt| Message::SetFontSize(opt.value),
+                    )
+                    .font(UI_FONT)
+                    .text_size(ts.label)
+                    .text_shaping(text::Shaping::Advanced)
+                    .style(ui_theme::pick_list_style(p))
+                    .menu_style(ui_theme::pick_menu_style(p)),
+                    p,
+                    ts,
+                ),
+                hairline(p),
+                setting_row_widget(
+                    s.setting_theme_title,
+                    s.setting_theme_hint,
+                    ui_pick_list(
+                        theme_opts,
+                        Some(LocalizedOption::new(theme_cur, theme_cur.label(lang))),
+                        |opt| Message::SetTheme(opt.value),
+                    )
+                    .font(UI_FONT)
+                    .text_size(ts.label)
+                    .text_shaping(text::Shaping::Advanced)
+                    .style(ui_theme::pick_list_style(p))
+                    .menu_style(ui_theme::pick_menu_style(p)),
+                    p,
+                    ts,
+                ),
+                hairline(p),
+                setting_row_widget(
+                    s.setting_pos_mode_title,
+                    s.setting_pos_mode_hint,
+                    ui_pick_list(
+                        pos_opts,
+                        Some(LocalizedOption::new(pos_mode, pos_mode.label(lang))),
+                        |opt| Message::SetPosMode(opt.value),
+                    )
+                    .font(UI_FONT)
+                    .text_size(ts.label)
+                    .text_shaping(text::Shaping::Advanced)
+                    .style(ui_theme::pick_list_style(p))
+                    .menu_style(ui_theme::pick_menu_style(p)),
+                    p,
+                    ts,
+                ),
+                hairline(p),
+                pos_extra,
+                hairline(p),
+                setting_toggle_row(
+                    s.setting_taskbar_title,
+                    s.setting_taskbar_hint,
+                    self.settings_draft.show_in_taskbar,
+                    Message::SetShowInTaskbar,
+                    p,
+                    ts,
+                ),
+            ]
+            .spacing(8),
+            p,
+            ts,
+        );
+
+        let retention_opts: Vec<LocalizedOption<RetentionChoice>> = RetentionChoice::ALL
+            .iter()
+            .map(|&r| LocalizedOption::new(r, r.label(lang)))
+            .collect();
+        let retention_cur = RetentionChoice::from_hours(self.settings_draft.retention_hours);
+
+        let privacy_section = settings_group(
+            s.settings_group_privacy,
+            column![
+                setting_row_widget(
+                    s.setting_retention_title,
+                    s.setting_retention_hint,
+                    ui_pick_list(
+                        retention_opts,
+                        Some(LocalizedOption::new(
+                            retention_cur,
+                            retention_cur.label(lang)
+                        )),
+                        |opt| Message::SetRetention(opt.value),
+                    )
+                    .font(UI_FONT)
+                    .text_size(ts.label)
+                    .text_shaping(text::Shaping::Advanced)
+                    .style(ui_theme::pick_list_style(p))
+                    .menu_style(ui_theme::pick_menu_style(p)),
+                    p,
+                    ts,
+                ),
+                hairline(p),
+                setting_row_widget(
+                    s.setting_max_history_title,
+                    s.setting_max_history_hint,
+                    text_input("5000", &self.max_history_text)
+                        .on_input(Message::SetMaxHistory)
+                        .font(UI_FONT)
+                        .size(ts.label)
+                        .width(Length::Fixed(86.0))
+                        .padding([5, 8])
+                        .style(ui_theme::field_input_style(p)),
+                    p,
+                    ts,
+                ),
+                hairline(p),
+                column![
+                    ui_text(s.setting_excluded_title)
+                        .font(UI_FONT)
+                        .size(ts.label)
+                        .line_height(ts.line_height)
+                        .color(p.text_primary)
+                        .shaping(text::Shaping::Advanced),
+                    ui_text(s.setting_excluded_hint)
+                        .font(UI_FONT)
+                        .size(ts.micro)
+                        .line_height(ts.line_height)
+                        .color(p.text_muted)
+                        .shaping(text::Shaping::Advanced),
+                    if self.settings_draft.excluded_apps.is_empty() {
+                        Element::from(
+                            ui_text(s.setting_excluded_empty)
+                                .font(UI_FONT)
+                                .size(ts.caption)
+                                .line_height(ts.line_height)
+                                .color(p.text_muted)
+                                .shaping(text::Shaping::Advanced),
+                        )
+                    } else {
+                        let token_rows = pack_tokens_into_rows(
+                            &self.settings_draft.excluded_apps,
+                            EXCLUDED_TOKEN_MAX_ROW_PX,
+                        );
+                        let row_els: Vec<Element<'_, Message>> = token_rows
+                            .into_iter()
+                            .map(|items| {
+                                let pills: Vec<Element<'_, Message>> = items
+                                    .into_iter()
+                                    .map(|(idx, label)| {
+                                        container(
+                                            row![
+                                                ui_text(label)
+                                                    .font(UI_FONT)
+                                                    .size(ts.caption)
+                                                    .line_height(ts.line_height)
+                                                    .color(p.text_primary)
+                                                    .shaping(text::Shaping::Advanced),
+                                                button(icon(ui_icons::CLOSE, 9.5, p.text_muted))
+                                                    .padding(3)
+                                                    .style(ui_theme::token_remove_btn_style(p))
+                                                    .on_press(Message::RemoveExcludedApp(idx)),
+                                            ]
+                                            .spacing(4)
+                                            .align_y(Alignment::Center),
+                                        )
+                                        .padding([3, 7])
+                                        .style(ui_theme::token_pill_style(p))
+                                        .into()
+                                    })
+                                    .collect();
+                                row(pills).spacing(6).align_y(Alignment::Center).into()
+                            })
+                            .collect();
+                        column(row_els).spacing(6).width(Length::Fill).into()
+                    },
+                    row![
+                        text_input(s.setting_excluded_placeholder, &self.excluded_input)
+                            .on_input(Message::ExcludedInputChanged)
+                            .on_submit(Message::AddExcludedApp)
+                            .font(UI_FONT)
+                            .size(ts.label)
+                            .padding([6, 8])
+                            .width(Length::Fill)
+                            .style(ui_theme::field_input_style(p)),
+                        button(
+                            ui_text(s.setting_excluded_add)
+                                .font(UI_FONT_SEMIBOLD)
+                                .size(ts.caption)
+                                .line_height(ts.line_height)
+                                .shaping(text::Shaping::Advanced),
+                        )
+                        .padding([6, 10])
+                        .style(ui_theme::action_btn_style(p, false, false))
+                        .on_press(Message::AddExcludedApp),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill),
+                ]
+                .spacing(6)
+                .width(Length::Fill),
+            ]
+            .spacing(8),
+            p,
+            ts,
+        );
+
+        let danger_section = settings_group(
+            s.settings_group_data,
+            column![
+                setting_row_widget(
+                    s.setting_clear_title,
+                    s.setting_clear_hint,
+                    button(
+                        ui_text(if confirming {
+                            s.setting_clear_confirm
+                        } else {
+                            s.setting_clear_btn
+                        })
+                        .font(UI_FONT)
+                        .size(ts.caption)
+                        .line_height(ts.line_height)
+                        .shaping(text::Shaping::Advanced),
+                    )
+                    .padding([5, 10])
+                    .style(ui_theme::action_btn_style(p, false, confirming))
+                    .on_press(Message::ClickClearUnpinned),
+                    p,
+                    ts,
+                ),
+                hairline(p),
+                row![
+                    ui_text(stats_summary)
+                        .font(UI_FONT)
+                        .size(ts.micro)
+                        .line_height(ts.line_height)
+                        .color(p.text_muted)
+                        .shaping(text::Shaping::Advanced),
+                    horizontal_space(),
+                    button(icon(ui_icons::REFRESH, 11.5, p.text_secondary))
+                        .padding(4)
+                        .style(ui_theme::icon_btn_style(p, false, false))
+                        .on_press(Message::RefreshMemory),
+                ]
+                .align_y(Alignment::Center),
+            ]
+            .spacing(8),
+            p,
+            ts,
+        );
+
+        let body = scrollable(
+            column![
+                general_section,
+                appearance_section,
+                privacy_section,
+                danger_section,
+            ]
+            .spacing(12)
+            .padding(Padding {
+                top: 4.0,
+                right: 12.0,
+                bottom: 4.0,
+                left: 2.0,
+            })
+            .width(Length::Fill),
+        )
+        .id(self.settings_scroll_id.clone())
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new()
+                .width(4)
+                .margin(2)
+                .scroller_width(4),
+        ))
+        .height(Length::Fill)
+        .width(Length::Fill)
+        .style(ui_theme::thin_scrollbar_style(p));
+
+        let footer = row![
+            horizontal_space(),
+            button(
+                ui_text(s.settings_cancel)
+                    .font(UI_FONT)
+                    .size(ts.label)
+                    .line_height(ts.line_height)
+                    .shaping(text::Shaping::Advanced),
+            )
+            .padding([6, 12])
+            .style(ui_theme::action_btn_style(p, false, false))
+            .on_press(Message::CloseTopOverlay),
+            button(
+                ui_text(s.settings_save)
+                    .font(UI_FONT_SEMIBOLD)
+                    .size(ts.label)
+                    .line_height(ts.line_height)
+                    .color(Color::WHITE)
+                    .shaping(text::Shaping::Advanced),
+            )
+            .padding([6, 14])
+            .style(ui_theme::action_btn_style(p, true, false))
+            .on_press(Message::SaveSettings),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        let mut content_col = column![header, hairline(p), body];
+        if let Some(status_bar) = self.view_status_banner() {
+            content_col = content_col.push(status_bar);
+        }
+        content_col = content_col.push(hairline(p)).push(footer);
+
+        container(
+            content_col
+                .spacing(8)
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
+        .padding(12)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(ui_theme::shell_style(p))
+        .into()
+    }
+}
+
+fn hairline<'a>(p: Palette) -> Element<'a, Message> {
+    container(vertical_space().height(1))
+        .width(Length::Fill)
+        .height(Length::Fixed(1.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.border_hairline)),
+            ..Default::default()
+        })
+        .into()
+}
+
+fn settings_group<'a>(
+    title: &'a str,
+    content: impl Into<Element<'a, Message>>,
+    p: Palette,
+    ts: TypeScale,
+) -> Element<'a, Message> {
+    column![
+        ui_text(title)
+            .font(UI_FONT_SEMIBOLD)
+            .size(ts.caption)
+            .line_height(ts.line_height)
+            .color(p.text_muted)
+            .shaping(text::Shaping::Advanced),
+        container(content)
+            .padding(10)
+            .width(Length::Fill)
+            .style(ui_theme::grouped_section_style(p)),
+    ]
+    .spacing(5)
+    .width(Length::Fill)
+    .into()
+}
+
+fn menu_action_row<'a>(
+    svg_bytes: &'static [u8],
+    label: &'a str,
+    shortcut: &'a str,
+    hint: &'static str,
+    danger: bool,
+    on_press: Message,
+    p: Palette,
+    ts: TypeScale,
+) -> Element<'a, Message> {
+    let fg = if danger { p.danger } else { p.text_primary };
+    let icon_col = if danger { p.danger } else { p.text_secondary };
+    let mut r = row![
+        icon(svg_bytes, 13.5, icon_col),
+        ui_text(label)
+            .font(UI_FONT)
+            .size(ts.label)
+            .line_height(ts.line_height)
+            .color(fg)
+            .shaping(text::Shaping::Advanced),
+        horizontal_space(),
+    ]
+    .spacing(9)
+    .align_y(Alignment::Center);
+
+    if !shortcut.is_empty() {
+        r = r.push(
+            ui_text(shortcut)
+                .font(MONO_FONT)
+                .size(ts.micro)
+                .color(if danger { p.danger } else { p.text_muted }),
+        );
+    }
+
+    mouse_area(
+        button(r)
+            .padding([6, 8])
+            .width(Length::Fill)
+            .style(ui_theme::menu_item_style(p, danger))
+            .on_press(on_press),
+    )
+    .on_enter(Message::MenuHintEnter(hint))
+    .on_exit(Message::MenuHintExit(hint))
+    .into()
+}
+
+fn kind_badge_box<'a>(
+    child: impl Into<Element<'a, Message>>,
+    p: Palette,
+) -> Element<'a, Message> {
+    container(child)
+        .width(Length::Fixed(36.0))
+        .height(Length::Fixed(36.0))
+        .center_x(Length::Fixed(36.0))
+        .center_y(Length::Fixed(36.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.elevated)),
+            border: Border {
+                color: p.border_hairline,
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn setting_toggle_row<'a>(
+    title: &'a str,
+    hint: &'a str,
+    value: bool,
+    on_toggle: fn(bool) -> Message,
+    p: Palette,
+    ts: TypeScale,
+) -> Element<'a, Message> {
+    setting_row_widget(
+        title,
+        hint,
+        toggler(value)
+            .on_toggle(on_toggle)
+            .size(18.0)
+            .style(ui_theme::apple_toggler_style(p)),
+        p,
+        ts,
+    )
+}
+
+fn setting_row_widget<'a>(
+    title: &'a str,
+    hint: &str,
+    control: impl Into<Element<'a, Message>>,
+    p: Palette,
+    ts: TypeScale,
+) -> Element<'a, Message> {
+    row![
+        column![
+            ui_text(title)
+                .font(UI_FONT)
+                .size(ts.label)
+                .line_height(ts.line_height)
+                .color(p.text_primary)
+                .shaping(text::Shaping::Advanced),
+            ui_text(hint.to_string())
+                .font(UI_FONT)
+                .size(ts.micro)
+                .line_height(ts.line_height)
+                .color(p.text_muted)
+                .shaping(text::Shaping::Advanced),
+        ]
+        .spacing(2)
+        .width(Length::Fill),
+        control.into(),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .width(Length::Fill)
+    .into()
+}
+
+fn build_highlighted_text<'a>(
+    raw: &str,
+    indices: &[u32],
+    mono: bool,
+    p: Palette,
+    ts: TypeScale,
+) -> Element<'a, Message> {
+    const MAX_PREVIEW_CHARS: usize = 68;
+    let normalized: Vec<char> = raw
+        .chars()
+        .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
+        .collect();
+    let truncated = normalized.len() > MAX_PREVIEW_CHARS;
+    let mut single: String = normalized.into_iter().take(MAX_PREVIEW_CHARS).collect();
+    if truncated {
+        single = single.trim_end().to_string();
+        single.push('…');
+    }
+
+    let font = if mono { MONO_FONT } else { UI_FONT };
+    let size = if mono { ts.code } else { ts.body };
+
+    if indices.is_empty() {
+        return ui_text(single)
+            .font(font)
+            .size(size)
+            .line_height(ts.line_height)
+            .color(p.text_primary)
+            .shaping(text::Shaping::Advanced)
+            .into();
+    }
+
+    let mut spans = Vec::new();
+    let mut cur_hi = false;
+    let mut buf = String::new();
+    for (ci, ch) in single.chars().enumerate() {
+        let is_hi = indices.binary_search(&(ci as u32)).is_ok();
+        if is_hi != cur_hi && !buf.is_empty() {
+            let s = std::mem::take(&mut buf);
+            if cur_hi {
+                spans.push(span(s).color(p.accent_text).background(p.accent_soft));
+            } else {
+                spans.push(span(s).color(p.text_primary));
+            }
+        }
+        cur_hi = is_hi;
+        buf.push(ch);
+    }
+    if !buf.is_empty() {
+        if cur_hi {
+            spans.push(span(buf).color(p.accent_text).background(p.accent_soft));
+        } else {
+            spans.push(span(buf).color(p.text_primary));
+        }
+    }
+
+    rich_text(spans)
+        .font(font)
+        .size(size)
+        .line_height(ts.line_height)
+        .into()
+}
+
+fn estimate_row_height(item: &ClipItem, ts: TypeScale) -> f32 {
+    if item.kind == ClipKind::Image {
+        return ts.row_single;
+    }
+    let len = item.preview_text.chars().count();
+    if len > 32 {
+        ts.row_two
+    } else {
+        ts.row_single
+    }
+}
+
+fn compute_scroll_offset(items: &[ClipItem], selected_index: usize, ts: TypeScale) -> f32 {
+    if items.is_empty() || selected_index == 0 {
+        return 0.0;
+    }
+    let idx = selected_index.min(items.len() - 1);
+    let mut acc = 6.0_f32; // top list padding
+    for item in &items[..idx] {
+        acc += estimate_row_height(item, ts) + ROW_LIST_SPACING;
+    }
+    (acc - 160.0).max(0.0)
+}
+
+fn format_clip_title(item: &ClipItem, lang: Lang) -> String {
+    if item.kind == ClipKind::Image {
+        if let (Some(w), Some(h)) = (item.image_width, item.image_height) {
+            let trimmed = item.preview_text.trim();
+            if trimmed.is_empty() || trimmed.starts_with("Image ") {
+                return i18n::format_image_title(lang, w, h);
+            }
+        }
+    }
+    item.preview_text.clone()
+}
+
+fn build_clip_meta_parts(item: &ClipItem, lang: Lang) -> Vec<String> {
+    let mut meta_parts = Vec::with_capacity(3);
+    if item.kind == ClipKind::Image {
+        if item.byte_size > 0 {
+            meta_parts.push(format_bytes(item.byte_size as u64));
+        }
+    } else if item.kind == ClipKind::File {
+        if let (Some(w), Some(h)) = (item.image_width, item.image_height) {
+            meta_parts.push(format!("{w}×{h}"));
+        }
+    }
+    if let Some(app) = clean_app_name(item.source_app.as_deref()) {
+        meta_parts.push(app);
+    }
+    meta_parts.push(i18n::format_relative_time(lang, item.updated_at));
+    meta_parts
+}
+
+fn preview_image_path(item: &ClipItem) -> Option<&str> {
+    if item.kind == ClipKind::Image {
+        item.blob_path.as_deref().or(item.thumb_path.as_deref())
+    } else if item.kind == ClipKind::File && item.thumb_path.is_some() {
+        item.text_content
+            .as_deref()
+            .and_then(|t| t.lines().next())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(item.thumb_path.as_deref())
+    } else {
+        None
+    }
+}
+
+fn decode_image_handle(path: &str, max_dim: u32) -> Option<iced_image::Handle> {
+    let bytes = std::fs::read(path).ok()?;
+    let img = image::load_from_memory(&bytes).ok()?;
+    if max_dim <= 96 {
+        // Pre-crop center square (2x retina for 36x36 badge) and apply anti-aliased
+        // rounded-corner alpha mask so list rows need ZERO `.clip(true)` inside `scrollable`.
+        let rgba = make_rounded_square_thumbnail(&img, 72, 15.0);
+        return Some(iced_image::Handle::from_rgba(
+            rgba.width(),
+            rgba.height(),
+            rgba.into_raw(),
+        ));
+    }
+    let resized = if img.width() > max_dim || img.height() > max_dim {
+        img.thumbnail(max_dim, max_dim)
+    } else {
+        img
+    };
+    let rgba = resized.to_rgba8();
+    Some(iced_image::Handle::from_rgba(
+        rgba.width(),
+        rgba.height(),
+        rgba.into_raw(),
+    ))
+}
+
+fn make_rounded_square_thumbnail(
+    img: &image::DynamicImage,
+    size: u32,
+    radius: f32,
+) -> image::RgbaImage {
+    let (w, h) = (img.width().max(1), img.height().max(1));
+    let side = w.min(h);
+    let crop_x = (w - side) / 2;
+    let crop_y = (h - side) / 2;
+    let cropped = img.crop_imm(crop_x, crop_y, side, side);
+    let mut rgba = image::imageops::resize(
+        &cropped.to_rgba8(),
+        size,
+        size,
+        image::imageops::FilterType::Triangle,
+    );
+    apply_rounded_corners_rgba(&mut rgba, radius);
+    rgba
+}
+
+fn apply_rounded_corners_rgba(rgba: &mut image::RgbaImage, radius: f32) {
+    let (w, h) = rgba.dimensions();
+    let half_w = w as f32 * 0.5;
+    let half_h = h as f32 * 0.5;
+    let r = radius.min(half_w).min(half_h);
+    let bx = half_w - r;
+    let by = half_h - r;
+
+    for y in 0..h {
+        let py = (y as f32 + 0.5 - half_h).abs();
+        for x in 0..w {
+            let px = (x as f32 + 0.5 - half_w).abs();
+            let qx = (px - bx).max(0.0);
+            let qy = (py - by).max(0.0);
+            let dist = (qx * qx + qy * qy).sqrt() - r;
+            let pixel = rgba.get_pixel_mut(x, y);
+            if dist >= 0.5 {
+                pixel[3] = 0;
+            } else if dist > -0.5 {
+                let coverage = (0.5 - dist).clamp(0.0, 1.0);
+                pixel[3] = ((pixel[3] as f32) * coverage).round() as u8;
+            } else if dist > -1.75 {
+                // Subtle 1px inner specular hairline for crisp Apple-style thumbnail framing
+                let mix = 0.14_f32;
+                pixel[0] = ((pixel[0] as f32) * (1.0 - mix) + 255.0 * mix).round() as u8;
+                pixel[1] = ((pixel[1] as f32) * (1.0 - mix) + 255.0 * mix).round() as u8;
+                pixel[2] = ((pixel[2] as f32) * (1.0 - mix) + 255.0 * mix).round() as u8;
+            }
+        }
+    }
+}
+
+fn clean_app_name(app: Option<&str>) -> Option<String> {
+    let raw = app?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let stripped = raw
+        .strip_suffix(".exe")
+        .or_else(|| raw.strip_suffix(".EXE"))
+        .unwrap_or(raw);
+    let lower = stripped.to_ascii_lowercase();
+    if win32_clipboard::is_surrogate_process_name(&lower) || lower == "system" {
+        return None;
+    }
+    let friendly = match lower.as_str() {
+        "screenclippinghost" | "snippingtool" => "Snipping Tool",
+        "explorer" => "File Explorer",
+        "msedge" => "Edge",
+        "chrome" => "Chrome",
+        "firefox" => "Firefox",
+        "code" => "VS Code",
+        "windowsterminal" => "Terminal",
+        "notepad" => "Notepad",
+        "winword" => "Word",
+        "excel" => "Excel",
+        "powerpnt" => "PowerPoint",
+        _ => stripped,
+    };
+    Some(friendly.to_string())
+}
+
+fn format_bytes(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+fn looks_like_json(text: Option<&str>) -> bool {
+    let Some(t) = text.map(str::trim) else {
+        return false;
+    };
+    if t.len() > 131_072 {
+        return false;
+    }
+    ((t.starts_with('{') && t.ends_with('}')) || (t.starts_with('[') && t.ends_with(']')))
+        && serde_json::from_str::<serde_json::Value>(t).is_ok()
+}
+
+fn parse_css_color(raw: &str) -> Option<Color> {
+    let trimmed = raw.trim();
+    if let Some(hex) = trimmed.strip_prefix('#') {
+        return match hex.len() {
+            6 => {
+                let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+                let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+                let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+                Some(Color::from_rgb8(r, g, b))
+            }
+            8 => {
+                let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+                let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+                let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+                let a = u8::from_str_radix(&hex[6..8], 16).ok()?;
+                Some(Color::from_rgba8(r, g, b, a as f32 / 255.0))
+            }
+            3 => {
+                let r = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;
+                let g = u8::from_str_radix(&hex[1..2], 16).ok()? * 17;
+                let b = u8::from_str_radix(&hex[2..3], 16).ok()? * 17;
+                Some(Color::from_rgb8(r, g, b))
+            }
+            4 => {
+                let r = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;
+                let g = u8::from_str_radix(&hex[1..2], 16).ok()? * 17;
+                let b = u8::from_str_radix(&hex[2..3], 16).ok()? * 17;
+                let a = u8::from_str_radix(&hex[3..4], 16).ok()? * 17;
+                Some(Color::from_rgba8(r, g, b, a as f32 / 255.0))
+            }
+            _ => None,
+        };
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    let inner = lower
+        .strip_prefix("rgba(")
+        .or_else(|| lower.strip_prefix("rgb("))?
+        .strip_suffix(')')?;
+    let parts: Vec<&str> = inner
+        .split(|c: char| c == ',' || c == '/' || c.is_whitespace())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.len() < 3 || parts.len() > 4 {
+        return None;
+    }
+    let r = parts[0].parse::<f32>().ok()?.clamp(0.0, 255.0) as u8;
+    let g = parts[1].parse::<f32>().ok()?.clamp(0.0, 255.0) as u8;
+    let b = parts[2].parse::<f32>().ok()?.clamp(0.0, 255.0) as u8;
+    let a = if parts.len() == 4 {
+        if let Some(pct) = parts[3].strip_suffix('%') {
+            (pct.parse::<f32>().ok()? / 100.0).clamp(0.0, 1.0)
+        } else {
+            parts[3].parse::<f32>().ok()?.clamp(0.0, 1.0)
+        }
+    } else {
+        1.0
+    };
+    Some(Color::from_rgba8(r, g, b, a))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escape_stack_pops_exactly_one_layer_at_a_time() {
+        // Context menu on top of Quick Look pops context menu first
+        assert_eq!(
+            resolve_escape_action(true, true, false, true),
+            EscapeAction::CloseContextMenu
+        );
+        // Quick Look pops before clearing search query or hiding window
+        assert_eq!(
+            resolve_escape_action(false, true, false, true),
+            EscapeAction::CloseQuickLook
+        );
+        // Settings pops before hiding
+        assert_eq!(
+            resolve_escape_action(false, false, true, false),
+            EscapeAction::CloseSettings
+        );
+        // Search query clears before hiding overlay
+        assert_eq!(
+            resolve_escape_action(false, false, false, true),
+            EscapeAction::ClearQuery
+        );
+        // Base layer hides overlay
+        assert_eq!(
+            resolve_escape_action(false, false, false, false),
+            EscapeAction::HideOverlay
+        );
+    }
+
+    #[test]
+    fn hover_guard_blocks_pointer_hijack_during_cooldown_and_overlays() {
+        let now = Instant::now();
+        let future = now + Duration::from_millis(200);
+        let past = now - Duration::from_millis(10);
+
+        assert!(!should_accept_hover(now, Some(future), false));
+        assert!(should_accept_hover(now, Some(past), false));
+        assert!(should_accept_hover(now, None, false));
+        assert!(!should_accept_hover(now, None, true));
+    }
+
+    #[test]
+    fn stage2_spacebar_quicklook_does_not_pollute_empty_search() {
+        assert!(should_ignore_query_space("", " ", false));
+        assert!(should_ignore_query_space("abc", "abc ", true));
+        assert!(!should_ignore_query_space("hello", "hello ", false));
+        assert!(!should_ignore_query_space("", "a", false));
+    }
+
+    #[test]
+    fn secondary_kind_roundtrips_with_filter_id() {
+        for choice in SecondaryKindChoice::ALL {
+            assert_eq!(
+                SecondaryKindChoice::from_filter(choice.into_filter()),
+                Some(*choice)
+            );
+        }
+        assert_eq!(SecondaryKindChoice::from_filter(FilterId::All), None);
+        assert_eq!(SecondaryKindChoice::from_filter(FilterId::Pinned), None);
+        assert_eq!(
+            SecondaryKindChoice::from_filter(FilterId::Kind(ClipKind::Text)),
+            None
+        );
+    }
+
+    #[test]
+    fn clean_app_name_hides_surrogates_and_maps_known_apps() {
+        assert_eq!(clean_app_name(Some("svchost.exe")), None);
+        assert_eq!(clean_app_name(Some("ApplicationFrameHost.exe")), None);
+        assert_eq!(clean_app_name(Some("RuntimeBroker")), None);
+        assert_eq!(clean_app_name(Some("System")), None);
+        assert_eq!(clean_app_name(None), None);
+        assert_eq!(
+            clean_app_name(Some("ScreenClippingHost.exe")),
+            Some("Snipping Tool".to_string())
+        );
+        assert_eq!(
+            clean_app_name(Some("Code.exe")),
+            Some("VS Code".to_string())
+        );
+        assert_eq!(
+            clean_app_name(Some("Antigravity.exe")),
+            Some("Antigravity".to_string())
+        );
+    }
+
+    #[test]
+    fn image_title_and_metadata_do_not_duplicate_dimensions_or_show_svchost() {
+        let item = ClipItem {
+            id: 1,
+            kind: ClipKind::Image,
+            content_hash: "h".into(),
+            text_content: None,
+            html_content: None,
+            preview_text: "Image 684×227".into(),
+            blob_path: None,
+            thumb_path: None,
+            source_app: Some("svchost.exe".into()),
+            source_title: None,
+            pinned: false,
+            collection: None,
+            byte_size: 2048,
+            image_width: Some(684),
+            image_height: Some(227),
+            created_at: 0,
+            updated_at: 0,
+            use_count: 1,
+            score: 0,
+            match_indices: vec![],
+        };
+        assert_eq!(format_clip_title(&item, Lang::Th), "รูปภาพ 684 × 227");
+        assert_eq!(format_clip_title(&item, Lang::En), "Image 684 × 227");
+        let meta = build_clip_meta_parts(&item, Lang::Th);
+        assert!(meta.iter().any(|p| p == "2.0 KB"));
+        assert!(!meta.iter().any(|p| p.contains("684")));
+        assert!(!meta.iter().any(|p| p.to_lowercase().contains("svchost")));
+    }
+
+    #[test]
+    fn rounded_thumbnail_alpha_masks_corners_and_preserves_center() {
+        let mut rgba = image::RgbaImage::from_pixel(72, 72, image::Rgba([40, 120, 220, 255]));
+        apply_rounded_corners_rgba(&mut rgba, 15.0);
+        // Outer corners must be completely transparent
+        assert_eq!(rgba.get_pixel(0, 0)[3], 0);
+        assert_eq!(rgba.get_pixel(71, 0)[3], 0);
+        assert_eq!(rgba.get_pixel(0, 71)[3], 0);
+        assert_eq!(rgba.get_pixel(71, 71)[3], 0);
+        // Center pixel stays fully opaque
+        assert_eq!(rgba.get_pixel(36, 36)[3], 255);
+    }
+
+    #[test]
+    fn compute_scroll_offset_accounts_for_variable_row_heights() {
+        let make_item = |id: i64, preview: &str| ClipItem {
+            id,
+            kind: ClipKind::Text,
+            content_hash: format!("h{id}"),
+            text_content: Some(preview.into()),
+            html_content: None,
+            preview_text: preview.into(),
+            blob_path: None,
+            thumb_path: None,
+            source_app: None,
+            source_title: None,
+            pinned: false,
+            collection: None,
+            byte_size: preview.len(),
+            image_width: None,
+            image_height: None,
+            created_at: 0,
+            updated_at: 0,
+            use_count: 1,
+            score: 0,
+            match_indices: vec![],
+        };
+        let long_text = "ข้อความยาวสองบรรทัดเพื่อทดสอบการคำนวณความสูงสะสมของรายการคลิปบอร์ด";
+        let items: Vec<ClipItem> = (0..10)
+            .map(|i| {
+                if i % 2 == 0 {
+                    make_item(i, long_text)
+                } else {
+                    make_item(i, "สั้น")
+                }
+            })
+            .collect();
+        let ts = TypeScale::for_setting("medium");
+        assert_eq!(compute_scroll_offset(&items, 0, ts), 0.0);
+        let y5 = compute_scroll_offset(&items, 5, ts);
+        let y8 = compute_scroll_offset(&items, 8, ts);
+        assert!(y5 > 0.0);
+        assert!(y8 > y5);
+        // Large scale must increase accumulated scroll offset proportionally
+        let ts_large = TypeScale::for_setting("large");
+        assert!(compute_scroll_offset(&items, 8, ts_large) > y8);
+    }
+
+    #[test]
+    fn parse_css_color_supports_hex_alpha_and_rgb_rgba() {
+        let c1 = parse_css_color("#0A84FF").unwrap();
+        assert!((c1.r - 10.0 / 255.0).abs() < 1e-3);
+        let c2 = parse_css_color("#0A84FF80").unwrap();
+        assert!((c2.a - 128.0 / 255.0).abs() < 1e-2);
+        let c3 = parse_css_color("rgb(255, 128, 0)").unwrap();
+        assert!((c3.r - 1.0).abs() < 1e-3 && (c3.g - 128.0 / 255.0).abs() < 1e-2);
+        let c4 = parse_css_color("rgba(10, 20, 30, 0.5)").unwrap();
+        assert!((c4.a - 0.5).abs() < 1e-3);
+        assert!(parse_css_color("not-a-color").is_none());
+    }
+
+    #[test]
+    fn looks_like_json_validates_real_json_only() {
+        assert!(looks_like_json(Some(r#"{"a": 1, "b": [true, false]}"#)));
+        assert!(looks_like_json(Some(r#"[1, 2, 3]"#)));
+        assert!(!looks_like_json(Some("{not valid json}")));
+        assert!(!looks_like_json(Some("[1, 2, foo]")));
+        assert!(!looks_like_json(None));
+    }
+
+    #[test]
+    fn parse_and_merge_excluded_apps_splits_trims_and_deduplicates_case_insensitively() {
+        let base = vec!["1Password.exe".to_string(), "Bitwarden.exe".to_string()];
+        let merged = parse_and_merge_excluded_apps(
+            &base,
+            " 1password.exe , KeePass.exe ; KeePassXC.exe , , Dashlane.exe ",
+        );
+        assert_eq!(
+            merged,
+            vec![
+                "1Password.exe",
+                "Bitwarden.exe",
+                "KeePass.exe",
+                "KeePassXC.exe",
+                "Dashlane.exe",
+            ]
+        );
+    }
+
+    #[test]
+    fn pack_tokens_into_rows_wraps_long_password_manager_list_without_overflow() {
+        let tokens = vec![
+            "1Password.exe".to_string(),
+            "Bitwarden.exe".to_string(),
+            "KeePass.exe".to_string(),
+            "KeePassXC.exe".to_string(),
+            "Dashlane.exe".to_string(),
+            "VeryLongPasswordManagerExecutableName.exe".to_string(),
+        ];
+        let rows = pack_tokens_into_rows(&tokens, EXCLUDED_TOKEN_MAX_ROW_PX);
+        assert!(rows.len() >= 3, "Expected multi-row wrap for 6 tokens, got {}", rows.len());
+        let flattened: Vec<(usize, String)> = rows.into_iter().flatten().collect();
+        assert_eq!(flattened.len(), tokens.len());
+        assert!(flattened.last().unwrap().1.ends_with('…'));
+        assert!(flattened.last().unwrap().1.chars().count() <= 22);
+    }
+
+    #[test]
+    fn thai_ui_labels_shape_without_notdef_tofu() {
+        use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
+
+        let mut font_system = FontSystem::new();
+        let metrics = Metrics::new(12.0, 15.0);
+        let attrs = Attrs::new().family(Family::Name("Segoe UI"));
+
+        // Collect all Thai UI strings (filters, pick_list options, placeholders, stress cases)
+        let mut labels: Vec<String> = PRIMARY_FILTERS.iter().map(|(_, s)| (*s).to_string()).collect();
+        labels.extend(SecondaryKindChoice::ALL.iter().map(ToString::to_string));
+        labels.extend(ThemeChoice::ALL.iter().map(ToString::to_string));
+        labels.extend(PosModeChoice::ALL.iter().map(ToString::to_string));
+        labels.extend(AnchorChoice::ALL.iter().map(ToString::to_string));
+        labels.extend(RetentionChoice::ALL.iter().map(ToString::to_string));
+        labels.extend([
+            "อื่นๆ".to_string(),
+            "ค้นหาคลิปบอร์ด... (Ctrl+F)".to_string(),
+            "ตั้งค่า Klip".to_string(),
+            "บันทึกการตั้งค่า".to_string(),
+            "ปู่ย่า".to_string(),
+            "ฤๅษี".to_string(),
+            "น้ำแข็ง".to_string(),
+            i18n::TH.menu_hint_default.to_string(),
+            i18n::TH.menu_hint_quicklook.to_string(),
+            i18n::TH.menu_hint_paste_rich.to_string(),
+            i18n::TH.menu_hint_paste_plain_default.to_string(),
+            i18n::TH.menu_hint_paste_image.to_string(),
+            i18n::TH.menu_hint_paste_plain.to_string(),
+            i18n::TH.menu_hint_copy_only.to_string(),
+            i18n::TH.menu_hint_format_json.to_string(),
+            i18n::TH.menu_hint_strip_utm.to_string(),
+            i18n::TH.menu_hint_pin.to_string(),
+            i18n::TH.menu_hint_unpin.to_string(),
+            i18n::TH.menu_hint_delete.to_string(),
+        ]);
+
+        // Verify dynamic paste hint matches paste_as_plain_default and image kind
+        assert_eq!(
+            i18n::context_menu_paste_hint(Lang::Th, ClipKind::Text, false),
+            i18n::TH.menu_hint_paste_rich
+        );
+        assert_eq!(
+            i18n::context_menu_paste_hint(Lang::Th, ClipKind::Text, true),
+            i18n::TH.menu_hint_paste_plain_default
+        );
+        assert_eq!(
+            i18n::context_menu_paste_hint(Lang::Th, ClipKind::Image, true),
+            i18n::TH.menu_hint_paste_image
+        );
+
+        // 1. Regression proof: Shaping::Basic on "อื่นๆ" with Segoe UI produces .notdef (glyph_id == 0)
+        {
+            let mut buf = Buffer::new(&mut font_system, metrics);
+            buf.set_text(&mut font_system, "อื่นๆ", attrs, Shaping::Basic);
+            buf.shape_until_scroll(&mut font_system, false);
+            let tofu_count = buf
+                .layout_runs()
+                .flat_map(|r| r.glyphs.iter())
+                .filter(|g| g.glyph_id == 0)
+                .count();
+            assert_eq!(
+                tofu_count, 5,
+                "Expected Shaping::Basic on \"อื่นๆ\" with Segoe UI to emit 5 .notdef tofu glyphs"
+            );
+        }
+
+        // 2. Advanced shaping: ZERO .notdef glyphs across every Thai UI label
+        for label in &labels {
+            let mut buf = Buffer::new(&mut font_system, metrics);
+            buf.set_text(&mut font_system, label, attrs, Shaping::Advanced);
+            buf.shape_until_scroll(&mut font_system, false);
+            let glyphs: Vec<_> = buf.layout_runs().flat_map(|r| r.glyphs.iter()).collect();
+            assert!(
+                !glyphs.is_empty(),
+                "Shaped glyph list should not be empty for label: {label}"
+            );
+            let notdef: Vec<_> = glyphs.iter().filter(|g| g.glyph_id == 0).collect();
+            assert!(
+                notdef.is_empty(),
+                "Found {} .notdef (tofu) glyph(s) when shaping \"{label}\" with Shaping::Advanced",
+                notdef.len()
+            );
+        }
+    }
+}

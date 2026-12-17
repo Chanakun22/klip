@@ -60,6 +60,8 @@ fn contract_settings_json_matches_typescript_camel_case_and_legacy_defaults() {
         "showInTaskbar",
         "launchAtStartup",
         "retentionHours",
+        "fontSize",
+        "language",
     ] {
         assert!(
             obj.contains_key(expected_key),
@@ -470,5 +472,95 @@ fn differential_stateful_storage_matches_reference_model_and_preserves_invariant
     assert_eq!(pinned_after, model.len());
 
     check_sqlite_and_fts_integrity(&db_path);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------
+// 7. Undoable Delete (soft_remove_clip -> restore_clip -> finalize_deleted_blobs)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn interaction_undoable_delete_preserves_blobs_until_finalized_and_keeps_fts_consistent() {
+    let dir = temp_test_dir("undoable_delete");
+    let db_path = dir.join("klip.db");
+    let store = Storage::open(&dir).unwrap();
+    let blobs_dir = dir.join("blobs");
+
+    let blob_file = blobs_dir.join("undo_img.png");
+    let thumb_file = blobs_dir.join("undo_img_thumb.png");
+    fs::write(&blob_file, b"fake-full-png").unwrap();
+    fs::write(&thumb_file, b"fake-thumb-png").unwrap();
+
+    let clip = store
+        .upsert_clip(
+            NewClip {
+                content_hash: "undo_hash_1".to_string(),
+                kind: ClipKind::Image,
+                text_content: Some("รายงานสำคัญ UndoTest".to_string()),
+                html_content: None,
+                preview_text: "รายงานสำคัญ UndoTest".to_string(),
+                blob_path: Some(blob_file.to_string_lossy().into_owned()),
+                thumb_path: Some(thumb_file.to_string_lossy().into_owned()),
+                image_width: Some(800),
+                image_height: Some(600),
+                byte_size: 4096,
+                source_app: Some("Code.exe".to_string()),
+                source_title: None,
+            },
+            500,
+        )
+        .unwrap();
+    let clip = store.toggle_pin(clip.id).unwrap();
+    assert!(clip.pinned);
+
+    // 1. Soft remove deletes row from DB + FTS5 but keeps blobs on disk for Undo grace window
+    let removed = store.soft_remove_clip(clip.id).unwrap().expect("clip removed");
+    assert_eq!(removed.content_hash, "undo_hash_1");
+    assert!(blob_file.exists(), "blob must remain during undo window");
+    assert!(thumb_file.exists(), "thumb must remain during undo window");
+    assert!(store.get_by_id(clip.id).unwrap().is_none());
+
+    let search_while_deleted = store
+        .search(&SearchQuery {
+            query: "UndoTest".to_string(),
+            kind: None,
+            pinned_only: false,
+            collection: None,
+            limit: 50,
+        })
+        .unwrap();
+    assert_eq!(search_while_deleted.items.len(), 0);
+    check_sqlite_and_fts_integrity(&db_path);
+
+    // 2. Undo restores clip with pinned flag, metadata, blobs, and FTS5 index intact
+    let restored = store.restore_clip(&removed).unwrap();
+    assert!(restored.pinned);
+    assert_eq!(restored.blob_path, removed.blob_path);
+    assert_eq!(restored.thumb_path, removed.thumb_path);
+    let search_after_undo = store
+        .search(&SearchQuery {
+            query: "UndoTest".to_string(),
+            kind: None,
+            pinned_only: true,
+            collection: None,
+            limit: 50,
+        })
+        .unwrap();
+    assert_eq!(search_after_undo.items.len(), 1);
+    check_sqlite_and_fts_integrity(&db_path);
+
+    // 3. Soft remove + finalize_deleted_blobs unlinks unreferenced files cleanly
+    let removed_again = store
+        .soft_remove_clip(restored.id)
+        .unwrap()
+        .expect("clip removed second time");
+    store.finalize_deleted_blobs(
+        removed_again.blob_path.as_deref(),
+        removed_again.thumb_path.as_deref(),
+    );
+    assert!(!blob_file.exists(), "blob should be deleted after finalize");
+    assert!(!thumb_file.exists(), "thumb should be deleted after finalize");
+    check_sqlite_and_fts_integrity(&db_path);
+
     let _ = fs::remove_dir_all(&dir);
 }

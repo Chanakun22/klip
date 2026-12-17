@@ -1,0 +1,7 @@
+# Enforce complex-script text shaping (Thai/Emoji/CJK) via Smart Constructors.
+disallowed-methods = [
+    { path = "iced_widget::helpers::text", reason = "Use `ui_text` so `text::Shaping::Advanced` is always enabled for Thai and complex scripts.", replacement = "ui_text" },
+    { path = "iced_widget::helpers::pick_list", reason = "Use `ui_pick_list` so `text::Shaping::Advanced` is always enabled for Thai and complex scripts.", replacement = "ui_pick_list" },
+    { path = "iced_core::widget::text::Text::new", reason = "Use `ui_text` so `text::Shaping::Advanced` is always enabled for Thai and complex scripts.", replacement = "ui_text" },
+    { path = "iced_widget::pick_list::PickList::new", reason = "Use `ui_pick_list` so `text::Shaping::Advanced` is always enabled for Thai and complex scripts.", replacement = "ui_pick_list" },
+]
