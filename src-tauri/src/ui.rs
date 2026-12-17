@@ -32,9 +32,9 @@ use crate::{
 };
 
 const MAX_IMAGE_CACHE: usize = 64;
-const ROW_SINGLE_LINE_HEIGHT: f32 = 54.0;
-const ROW_TWO_LINE_HEIGHT: f32 = 70.0;
-const ROW_LIST_SPACING: f32 = 3.0;
+const ROW_SINGLE_LINE_HEIGHT: f32 = 56.0;
+const ROW_TWO_LINE_HEIGHT: f32 = 72.0;
+const ROW_LIST_SPACING: f32 = 6.0;
 const ROW_RIGHT_SLOT_WIDTH: f32 = 58.0;
 const UNDO_WINDOW_SECS: u64 = 5;
 const TOAST_DURATION_MS: u64 = 2200;
@@ -2174,7 +2174,7 @@ impl KlipIced {
         }
 
         let search_box = container(search_row)
-            .padding([4, 10])
+            .padding([6, 11])
             .width(Length::Fill)
             .style(ui_theme::search_box_style(p));
         items.push(search_box.into());
@@ -2233,7 +2233,7 @@ impl KlipIced {
                         .line_height(ts.line_height)
                         .shaping(text::Shaping::Advanced),
                 )
-                .padding([5, 8])
+                .padding([5, 9])
                 .style(ui_theme::filter_tab_style(p, selected))
                 .on_press(Message::SelectFilter(fid))
                 .into()
@@ -2255,7 +2255,7 @@ impl KlipIced {
         .font(UI_FONT)
         .text_size(ts.label)
         .text_shaping(text::Shaping::Advanced)
-        .padding([5, 8])
+        .padding([5, 9])
         .style(ui_theme::secondary_filter_pick_style(
             p,
             secondary_active.is_some(),
@@ -2265,16 +2265,11 @@ impl KlipIced {
         segments.push(horizontal_space().into());
         segments.push(secondary_picker.into());
 
-        let track = container(row(segments).spacing(2).align_y(Alignment::Center))
-            .padding(2)
-            .width(Length::Fill)
-            .style(ui_theme::segmented_track_style(p));
-
-        container(track)
+        container(row(segments).spacing(5).align_y(Alignment::Center))
             .padding(Padding {
                 top: 2.0,
                 right: 12.0,
-                bottom: 8.0,
+                bottom: 9.0,
                 left: 12.0,
             })
             .width(Length::Fill)
@@ -2533,18 +2528,23 @@ impl KlipIced {
                 let swatch = parse_css_color(item.text_content.as_deref().unwrap_or(""))
                     .unwrap_or(p.accent);
                 let dot = container(vertical_space().height(0))
-                    .width(Length::Fixed(18.0))
-                    .height(Length::Fixed(18.0))
+                    .width(Length::Fixed(20.0))
+                    .height(Length::Fixed(20.0))
                     .style(move |_| container::Style {
                         background: Some(Background::Color(swatch)),
                         border: Border {
                             color: p.border_outer,
                             width: 1.0,
-                            radius: 9.0.into(),
+                            radius: 6.0.into(),
                         },
                         ..Default::default()
                     });
-                kind_badge_box(dot, p)
+                container(dot)
+                    .width(Length::Fixed(28.0))
+                    .height(Length::Fixed(28.0))
+                    .center_x(Length::Fixed(28.0))
+                    .center_y(Length::Fixed(28.0))
+                    .into()
             } else {
                 let bytes = match item.kind {
                     ClipKind::Code => ui_icons::CODE,
@@ -2553,7 +2553,17 @@ impl KlipIced {
                     ClipKind::Image => ui_icons::IMAGE,
                     _ => ui_icons::FILE_TEXT,
                 };
-                kind_badge_box(icon(bytes, 15.0, p.text_secondary), p)
+                let tint = if is_selected {
+                    p.accent_text
+                } else {
+                    p.text_muted
+                };
+                container(icon(bytes, 16.0, tint))
+                    .width(Length::Fixed(28.0))
+                    .height(Length::Fixed(28.0))
+                    .center_x(Length::Fixed(28.0))
+                    .center_y(Length::Fixed(28.0))
+                    .into()
             }
         };
 
@@ -2653,17 +2663,6 @@ impl KlipIced {
             .align_x(iced::alignment::Horizontal::Right)
             .align_y(iced::alignment::Vertical::Center);
 
-        let row_bg = if is_selected {
-            p.selected
-        } else {
-            Color::TRANSPARENT
-        };
-        let row_border = if is_selected {
-            p.accent_soft
-        } else {
-            Color::TRANSPARENT
-        };
-
         mouse_area(
             container(
                 row![body_clickable, right_slot]
@@ -2671,17 +2670,9 @@ impl KlipIced {
                     .align_y(Alignment::Center)
                     .width(Length::Fill),
             )
-            .padding([8, 10])
+            .padding([9, 11])
             .width(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(row_bg)),
-                border: Border {
-                    color: row_border,
-                    width: 1.0,
-                    radius: 9.0.into(),
-                },
-                ..Default::default()
-            }),
+            .style(ui_theme::clip_card_style(p, is_selected)),
         )
         .on_enter(Message::HoverRow(idx))
         .on_move(move |_| Message::HoverRow(idx))

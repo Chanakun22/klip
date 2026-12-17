@@ -11,9 +11,14 @@ pub struct Palette {
     pub shell_bg: Color,
     pub sheet_bg: Color,
     pub section_bg: Color,
+    pub input_bg: Color,
+    pub card_bg: Color,
+    pub card_border: Color,
+    pub pill_bg: Color,
     pub elevated: Color,
     pub hover: Color,
     pub selected: Color,
+    pub selected_border: Color,
     pub active_pill: Color,
     pub active_pill_bg: Color,
     pub border_hairline: Color,
@@ -37,22 +42,27 @@ impl Palette {
     pub fn light() -> Self {
         Self {
             dark: false,
-            shell_bg: Color::from_rgba8(248, 248, 250, 0.92),
+            shell_bg: Color::from_rgba8(244, 245, 248, 0.95),
             sheet_bg: Color::from_rgba8(254, 254, 255, 0.98),
-            section_bg: Color::from_rgba8(255, 255, 255, 0.78),
+            section_bg: Color::from_rgba8(255, 255, 255, 0.88),
+            input_bg: Color::from_rgba8(255, 255, 255, 0.96),
+            card_bg: Color::from_rgba8(255, 255, 255, 0.92),
+            card_border: Color::from_rgba8(0, 0, 0, 0.085),
+            pill_bg: Color::from_rgba8(0, 0, 0, 0.045),
             elevated: Color::from_rgba8(0, 0, 0, 0.045),
-            hover: Color::from_rgba8(0, 0, 0, 0.06),
-            selected: Color::from_rgba8(0, 122, 255, 0.13),
+            hover: Color::from_rgba8(0, 0, 0, 0.07),
+            selected: Color::from_rgba8(0, 112, 232, 0.11),
+            selected_border: Color::from_rgba8(0, 112, 232, 0.88),
             active_pill: Color::from_rgba8(0, 0, 0, 0.09),
             active_pill_bg: Color::from_rgba8(255, 255, 255, 0.98),
-            border_hairline: Color::from_rgba8(0, 0, 0, 0.075),
-            border_outer: Color::from_rgba8(0, 0, 0, 0.11),
-            text_primary: Color::from_rgb8(29, 29, 31),
-            text_secondary: Color::from_rgba8(29, 29, 31, 0.76),
-            text_muted: Color::from_rgba8(29, 29, 31, 0.64),
-            accent: Color::from_rgb8(0, 122, 255),
-            accent_hover: Color::from_rgb8(0, 102, 214),
-            accent_soft: Color::from_rgba8(0, 122, 255, 0.24),
+            border_hairline: Color::from_rgba8(0, 0, 0, 0.085),
+            border_outer: Color::from_rgba8(0, 0, 0, 0.12),
+            text_primary: Color::from_rgb8(24, 24, 27),
+            text_secondary: Color::from_rgba8(24, 24, 27, 0.76),
+            text_muted: Color::from_rgba8(24, 24, 27, 0.64),
+            accent: Color::from_rgb8(0, 112, 232),
+            accent_hover: Color::from_rgb8(0, 96, 204),
+            accent_soft: Color::from_rgba8(0, 112, 232, 0.22),
             accent_text: Color::from_rgb8(0, 96, 204),
             danger: Color::from_rgb8(215, 0, 21),
             danger_soft: Color::from_rgba8(215, 0, 21, 0.12),
@@ -66,29 +76,34 @@ impl Palette {
     pub fn dark() -> Self {
         Self {
             dark: true,
-            shell_bg: Color::from_rgba8(26, 26, 29, 0.88),
-            sheet_bg: Color::from_rgba8(34, 34, 38, 0.97),
-            section_bg: Color::from_rgba8(255, 255, 255, 0.045),
+            shell_bg: Color::from_rgba8(24, 25, 29, 0.94),
+            sheet_bg: Color::from_rgba8(32, 33, 38, 0.98),
+            section_bg: Color::from_rgba8(255, 255, 255, 0.04),
+            input_bg: Color::from_rgba8(15, 16, 20, 0.92),
+            card_bg: Color::from_rgba8(255, 255, 255, 0.042),
+            card_border: Color::from_rgba8(255, 255, 255, 0.085),
+            pill_bg: Color::from_rgba8(255, 255, 255, 0.055),
             elevated: Color::from_rgba8(255, 255, 255, 0.06),
-            hover: Color::from_rgba8(255, 255, 255, 0.085),
-            selected: Color::from_rgba8(10, 132, 255, 0.22),
+            hover: Color::from_rgba8(255, 255, 255, 0.095),
+            selected: Color::from_rgba8(10, 132, 255, 0.16),
+            selected_border: Color::from_rgba8(10, 132, 255, 0.92),
             active_pill: Color::from_rgba8(255, 255, 255, 0.15),
             active_pill_bg: Color::from_rgba8(255, 255, 255, 0.16),
-            border_hairline: Color::from_rgba8(255, 255, 255, 0.085),
-            border_outer: Color::from_rgba8(255, 255, 255, 0.12),
-            text_primary: Color::from_rgb8(245, 245, 247),
-            text_secondary: Color::from_rgba8(245, 245, 247, 0.78),
-            text_muted: Color::from_rgba8(245, 245, 247, 0.62),
-            accent: Color::from_rgb8(10, 132, 255),
-            accent_hover: Color::from_rgb8(64, 156, 255),
-            accent_soft: Color::from_rgba8(10, 132, 255, 0.34),
-            accent_text: Color::from_rgb8(112, 188, 255),
+            border_hairline: Color::from_rgba8(255, 255, 255, 0.09),
+            border_outer: Color::from_rgba8(255, 255, 255, 0.13),
+            text_primary: Color::from_rgb8(245, 246, 248),
+            text_secondary: Color::from_rgba8(245, 246, 248, 0.78),
+            text_muted: Color::from_rgba8(245, 246, 248, 0.64),
+            accent: Color::from_rgb8(0, 112, 232),
+            accent_hover: Color::from_rgb8(28, 134, 245),
+            accent_soft: Color::from_rgba8(10, 132, 255, 0.30),
+            accent_text: Color::from_rgb8(116, 190, 255),
             danger: Color::from_rgb8(255, 92, 82),
             danger_soft: Color::from_rgba8(255, 69, 58, 0.18),
             amber: Color::from_rgb8(255, 214, 10),
             amber_soft: Color::from_rgba8(255, 214, 10, 0.16),
-            code_bg: Color::from_rgba8(0, 0, 0, 0.30),
-            scrim: Color::from_rgba8(0, 0, 0, 0.48),
+            code_bg: Color::from_rgba8(0, 0, 0, 0.32),
+            scrim: Color::from_rgba8(0, 0, 0, 0.52),
         }
     }
 
@@ -169,10 +184,31 @@ pub fn sheet_style(p: Palette) -> impl Fn(&Theme) -> container::Style {
 
 pub fn search_box_style(p: Palette) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(Background::Color(p.elevated)),
+        background: Some(Background::Color(p.input_bg)),
         border: Border {
-            color: p.border_hairline,
+            color: p.border_outer,
             width: 1.0,
+            radius: 9.0.into(),
+        },
+        text_color: Some(p.text_primary),
+        shadow: Shadow::default(),
+    }
+}
+
+pub fn clip_card_style(p: Palette, selected: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(if selected {
+            p.selected
+        } else {
+            p.card_bg
+        })),
+        border: Border {
+            color: if selected {
+                p.selected_border
+            } else {
+                p.card_border
+            },
+            width: if selected { 1.5 } else { 1.0 },
             radius: 9.0.into(),
         },
         text_color: Some(p.text_primary),
@@ -326,27 +362,31 @@ pub fn filter_tab_style(
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let bg = if selected {
-            p.active_pill_bg
+            if matches!(status, button::Status::Hovered) {
+                p.accent_hover
+            } else {
+                p.accent
+            }
         } else if matches!(status, button::Status::Hovered) {
             p.hover
         } else {
-            Color::TRANSPARENT
+            p.pill_bg
         };
         button::Style {
             background: Some(Background::Color(bg)),
             text_color: if selected {
-                p.text_primary
+                Color::WHITE
             } else {
                 p.text_secondary
             },
             border: Border {
                 color: if selected {
-                    p.border_hairline
-                } else {
                     Color::TRANSPARENT
+                } else {
+                    p.border_hairline
                 },
-                width: if selected { 1.0 } else { 0.0 },
-                radius: 7.0.into(),
+                width: if selected { 0.0 } else { 1.0 },
+                radius: 14.0.into(),
             },
             shadow: Shadow::default(),
         }
@@ -388,27 +428,31 @@ pub fn secondary_filter_pick_style(
 ) -> impl Fn(&Theme, pick_list::Status) -> pick_list::Style {
     move |_, status| pick_list::Style {
         text_color: if active {
-            p.accent_text
+            Color::WHITE
         } else {
             p.text_secondary
         },
         placeholder_color: p.text_secondary,
-        handle_color: if active { p.accent_text } else { p.text_muted },
+        handle_color: if active { Color::WHITE } else { p.text_muted },
         background: Background::Color(if active {
-            p.accent_soft
+            if matches!(status, pick_list::Status::Hovered) {
+                p.accent_hover
+            } else {
+                p.accent
+            }
         } else if matches!(status, pick_list::Status::Hovered) {
             p.hover
         } else {
-            Color::TRANSPARENT
+            p.pill_bg
         }),
         border: Border {
             color: if active {
-                p.accent_soft
-            } else {
                 Color::TRANSPARENT
+            } else {
+                p.border_hairline
             },
-            width: if active { 1.0 } else { 0.0 },
-            radius: 6.0.into(),
+            width: if active { 0.0 } else { 1.0 },
+            radius: 14.0.into(),
         },
     }
 }
@@ -570,19 +614,28 @@ mod tests {
     fn dark_and_light_palettes_meet_wcag_aa_text_contrast() {
         for (name, p) in [("dark", Palette::dark()), ("light", Palette::light())] {
             let base = Color { a: 1.0, ..p.shell_bg };
+            let card_surface = composite_over(p.card_bg, base);
             let selected_bg = composite_over(p.selected, base);
 
             let primary_base = contrast_ratio(p.text_primary, base);
+            let primary_card = contrast_ratio(p.text_primary, card_surface);
             let secondary_base = contrast_ratio(p.text_secondary, base);
             let muted_base = contrast_ratio(p.text_muted, base);
+            let muted_card = contrast_ratio(p.text_muted, card_surface);
             let muted_sel = contrast_ratio(p.text_muted, selected_bg);
             let accent_base = contrast_ratio(p.accent_text, base);
+            let white_on_accent = contrast_ratio(Color::WHITE, p.accent);
+            let sel_border_ratio = contrast_ratio(p.selected_border, base);
             let danger_base = contrast_ratio(p.danger, base);
             let amber_base = contrast_ratio(p.amber, base);
 
             assert!(
                 primary_base >= 7.0,
                 "{name}: text_primary contrast {primary_base:.2} < 7.0"
+            );
+            assert!(
+                primary_card >= 7.0,
+                "{name}: text_primary on card_bg contrast {primary_card:.2} < 7.0"
             );
             assert!(
                 secondary_base >= 4.5,
@@ -593,12 +646,24 @@ mod tests {
                 "{name}: text_muted on shell_bg contrast {muted_base:.2} < 4.5"
             );
             assert!(
+                muted_card >= 4.5,
+                "{name}: text_muted on card_bg contrast {muted_card:.2} < 4.5"
+            );
+            assert!(
                 muted_sel >= 4.5,
                 "{name}: text_muted on selected contrast {muted_sel:.2} < 4.5"
             );
             assert!(
                 accent_base >= 4.5,
                 "{name}: accent_text contrast {accent_base:.2} < 4.5"
+            );
+            assert!(
+                white_on_accent >= 4.5,
+                "{name}: white on solid accent pill contrast {white_on_accent:.2} < 4.5"
+            );
+            assert!(
+                sel_border_ratio >= 3.0,
+                "{name}: selected_border WCAG 1.4.11 non-text contrast {sel_border_ratio:.2} < 3.0"
             );
             assert!(
                 danger_base >= 4.5,
@@ -636,6 +701,16 @@ mod tests {
                 token_pill_style(p)(&theme).shadow.color.a,
                 0.0,
                 "{name}: token_pill_style must not set non-zero shadow"
+            );
+            assert_eq!(
+                clip_card_style(p, false)(&theme).shadow.color.a,
+                0.0,
+                "{name}: clip_card_style(false) must not set non-zero shadow"
+            );
+            assert_eq!(
+                clip_card_style(p, true)(&theme).shadow.color.a,
+                0.0,
+                "{name}: clip_card_style(true) must not set non-zero shadow"
             );
             for status in [
                 button::Status::Active,

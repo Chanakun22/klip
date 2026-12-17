@@ -71,8 +71,8 @@ fn thai_bold_and_normal_resolve_to_consistent_non_angsana_fallback() {
 #[test]
 fn filter_bar_fits_inside_384px_window_across_all_locales_and_font_sizes() {
     let mut font_system = FontSystem::new();
-    // 384px window - 24px outer horizontal padding - 4px track padding - 2px border = 354px
-    const AVAILABLE_TRACK_PX: f32 = 354.0;
+    // 384px window - 24px outer horizontal padding = 360px for standalone pill chips
+    const AVAILABLE_TRACK_PX: f32 = 360.0;
 
     for lang in [Lang::Th, Lang::En] {
         let s = lang.strings();
@@ -80,14 +80,14 @@ fn filter_bar_fits_inside_384px_window_across_all_locales_and_font_sizes() {
         for choice in FontSizeChoice::ALL {
             let ts = TypeScale::from_choice(*choice);
             let mut total_w = 0.0_f32;
-            // Worst-case: all primary tabs measured at Bold width + 16px button padding ([5, 8])
+            // Worst-case: all primary pill chips measured at Bold width + 18px button padding ([5, 9])
             for label in primary {
                 let (w, _, notdef) =
                     measure_text_width(&mut font_system, label, ts.label, ts.line_height, Weight::BOLD);
                 assert_eq!(notdef, 0);
-                total_w += w + 16.0;
+                total_w += w + 18.0;
             }
-            // Secondary pick_list placeholder + padding ([5, 8]) + dropdown chevron (~18px)
+            // Secondary pick_list placeholder + padding ([5, 9]) + dropdown chevron (~18px)
             let (more_w, _, notdef) = measure_text_width(
                 &mut font_system,
                 s.filter_more,
@@ -96,9 +96,9 @@ fn filter_bar_fits_inside_384px_window_across_all_locales_and_font_sizes() {
                 Weight::NORMAL,
             );
             assert_eq!(notdef, 0);
-            total_w += more_w + 16.0 + 18.0;
-            // 4 gaps * 2px spacing
-            total_w += 8.0;
+            total_w += more_w + 18.0 + 18.0;
+            // 4 gaps * 5px spacing
+            total_w += 20.0;
 
             assert!(
                 total_w <= AVAILABLE_TRACK_PX,
