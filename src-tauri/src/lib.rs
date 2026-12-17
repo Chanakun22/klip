@@ -394,9 +394,9 @@ pub fn run() {
             .join("Klip")
     });
     install_panic_hook(data_dir.clone());
-    updater::cleanup_previous_update();
 
-    // Single-instance guard
+    // Single-instance guard (must run before cleanup_previous_update so a second launch
+    // cannot delete an in-progress `.klip-update-*.tmp` staged by the active instance)
     let single_instance_raw = unsafe {
         let handle = CreateMutexW(None, false, w!("Local\\KlipClipboardSingleInstanceMutex"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
@@ -405,6 +405,7 @@ pub fn run() {
         }
         handle.ok().map(|h| h.0 as isize)
     };
+    updater::cleanup_previous_update();
 
     let settings_path = data_dir.join("settings.json");
     let first_run = !settings_path.exists();

@@ -564,3 +564,141 @@ fn interaction_undoable_delete_preserves_blobs_until_finalized_and_keeps_fts_con
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn regression_recopy_expired_image_preserves_blob_and_thumb_on_disk() {
+    let dir = temp_test_dir("recopy_expired_image_blob");
+    let store = Storage::open(&dir).unwrap();
+    let blobs_dir = dir.join("blobs");
+    let blob_file = blobs_dir.join("expired_img.png");
+    let thumb_file = blobs_dir.join("expired_img_thumb.png");
+    fs::write(&blob_file, b"png-bytes").unwrap();
+    fs::write(&thumb_file, b"thumb-bytes").unwrap();
+
+    let clip = store
+        .upsert_clip(
+            NewClip {
+                content_hash: "expired_img_hash".to_string(),
+                kind: ClipKind::Image,
+                text_content: None,
+                html_content: None,
+                preview_text: "Image 100×100".to_string(),
+                blob_path: Some(blob_file.to_string_lossy().to_string()),
+                thumb_path: Some(thumb_file.to_string_lossy().to_string()),
+                image_width: Some(100),
+                image_height: Some(100),
+                byte_size: 9,
+                source_app: Some("ScreenClippingHost.exe".to_string()),
+                source_title: None,
+            },
+            500,
+        )
+        .unwrap();
+
+    // Backdate created_at past 24h TTL so purge_expired_locked inside upsert_clip triggers
+    let expired_ts = now_ms() - UNPINNED_TTL_MS - (60 * 1000);
+    {
+        let conn = Connection::open(dir.join("klip.db")).unwrap();
+        conn.execute(
+            "UPDATE clips SET created_at = ?1, updated_at = ?1 WHERE id = ?2",
+            params![expired_ts, clip.id],
+        )
+        .unwrap();
+    }
+
+    // Re-copy the exact same image (pointing to the existing content-addressed blob files)
+    let recopied = store
+        .upsert_clip(
+            NewClip {
+                content_hash: "expired_img_hash".to_string(),
+                kind: ClipKind::Image,
+                text_content: None,
+                html_content: None,
+                preview_text: "Image 100×100".to_string(),
+                blob_path: Some(blob_file.to_string_lossy().to_string()),
+                thumb_path: Some(thumb_file.to_string_lossy().to_string()),
+                image_width: Some(100),
+                image_height: Some(100),
+                byte_size: 9,
+                source_app: Some("ScreenClippingHost.exe".to_string()),
+                source_title: None,
+            },
+            500,
+        )
+        .unwrap();
+
+    assert_ne!(recopied.id, clip.id, "Expired row should be purged and reinserted");
+    assert!(
+        blob_file.exists(),
+        "Re-copying an expired image must NOT delete its own blob file"
+    );
+    assert!(
+        thumb_file.exists(),
+        "Re-copying an expired image must NOT delete its own thumbnail file"
+    );
+    check_sqlite_and_fts_integrity(&dir.join("klip.db"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn regression_fts5_search_keeps_matches_past_1024_chars() {
+    let dir = temp_test_dir("fts5_past_1024");
+    let store = Storage::open(&dir).unwrap();
+    let long_text = format!("{} needle_beyond_1024_marker", "a ".repeat(650));
+    assert!(long_text.len() > 1200);
+
+    store
+        .upsert_clip(
+            NewClip {
+                content_hash: "long_fts_hash".to_string(),
+                kind: ClipKind::Text,
+                text_content: Some(long_text),
+                html_content: None,
+                preview_text: "a a a a a a".to_string(),
+                blob_path: None,
+                thumb_path: None,
+                image_width: None,
+                image_height: None,
+                byte_size: 1350,
+                source_app: Some("Code.exe".to_string()),
+                source_title: None,
+            },
+            500,
+        )
+        .unwrap();
+
+    let res = store
+        .search(&SearchQuery {
+            query: "needle_beyond_1024".to_string(),
+            kind: None,
+            pinned_only: false,
+            collection: None,
+            limit: 50,
+        })
+        .unwrap();
+    assert_eq!(
+        res.items.len(),
+        1,
+        "FTS5-matched clip past char 1024 must not be dropped by Stage-3 scorer"
+    );
+    assert_eq!(res.items[0].content_hash, "long_fts_hash");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn regression_legacy_settings_omitting_launch_at_startup_defaults_to_true() {
+    let legacy_json = r#"{
+        "interceptWinV": true,
+        "fallbackHotkey": "Alt+V",
+        "maxHistoryItems": 5000,
+        "paused": false,
+        "excludedApps": [],
+        "theme": "system",
+        "pasteAsPlainDefault": false
+    }"#;
+    let parsed: AppSettings = serde_json::from_str(legacy_json).unwrap();
+    assert!(
+        parsed.launch_at_startup,
+        "Legacy settings.json without launchAtStartup must match AppSettings::default() (true)"
+    );
+}

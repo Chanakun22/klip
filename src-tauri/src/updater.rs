@@ -84,8 +84,10 @@ pub fn parse_sha256_for_asset(sums_text: &str, asset_name: &str) -> Option<[u8; 
             continue;
         }
         let mut parts = line.split_whitespace();
-        let hex_hash = parts.next()?;
-        let file = parts.next()?.trim_start_matches('*');
+        let (Some(hex_hash), Some(raw_file)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let file = raw_file.trim_start_matches('*');
         if file == asset_name && hex_hash.len() == 64 {
             return decode_hex_32(hex_hash);
         }
@@ -405,14 +407,15 @@ fn http_get_https(
         // Disable automatic redirects so every redirect hop is checked against ALLOWED_HOSTS + HTTPS
         let policy: u32 = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
         unsafe {
-            let _ = WinHttpSetOption(
+            WinHttpSetOption(
                 Some(req),
                 WINHTTP_OPTION_REDIRECT_POLICY,
                 Some(std::slice::from_raw_parts(
                     (&policy as *const u32) as *const u8,
                     std::mem::size_of::<u32>(),
                 )),
-            );
+            )
+            .map_err(|e| format!("Failed to disable WinHTTP redirects: {e}"))?;
         }
 
         let headers_w: Option<Vec<u16>> = extra_headers.map(|h| h.encode_utf16().collect());
@@ -547,7 +550,9 @@ mod tests {
         let digest = sha256_cng(b"klip-test-payload").expect("CNG SHA-256 should succeed");
         let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
         let sums = format!(
-            "0000000000000000000000000000000000000000000000000000000000000000  klip-v2.2.0-windows-x64.zip\n\
+            "# comment header\n\
+             single_token_line\n\
+             0000000000000000000000000000000000000000000000000000000000000000  klip-v2.2.0-windows-x64.zip\n\
              {hex}  klip-v2.2.0-windows-x64.exe\n"
         );
         let parsed = parse_sha256_for_asset(&sums, "klip-v2.2.0-windows-x64.exe");

@@ -23,23 +23,24 @@ pub fn classify_text(text: &str) -> ClipKind {
 }
 
 pub fn make_preview(text: &str, max_chars: usize) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
     let mut out = String::with_capacity(max_chars.min(text.len()));
     let mut prev_ws = false;
     let mut count = 0;
 
-    for ch in text.trim().chars() {
+    for g in text.trim().graphemes(true) {
         if count >= max_chars {
             out.push('…');
             break;
         }
-        if ch.is_whitespace() {
+        if g.chars().all(|c| c.is_whitespace()) {
             if !prev_ws {
                 out.push(' ');
                 count += 1;
                 prev_ws = true;
             }
         } else {
-            out.push(ch);
+            out.push_str(g);
             count += 1;
             prev_ws = false;
         }
@@ -160,6 +161,9 @@ mod tests {
     #[test]
     fn preview_handles_unicode_safely() {
         let preview = make_preview("สวัสดี\n\n   ชาวโลก   Klip", 12);
-        assert_eq!(preview, "สวัสดี ชาวโล…");
+        assert_eq!(preview, "สวัสดี ชาวโลก …");
+        // Must not split Thai base consonant from combining tone mark (ถ + ้ = 1 grapheme)
+        let thai_cluster = make_preview("ถ้ามีเวลา", 1);
+        assert_eq!(thai_cluster, "ถ้…");
     }
 }

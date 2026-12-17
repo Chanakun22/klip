@@ -102,6 +102,10 @@ fn default_fixed_anchor() -> String {
     "bottom_right".to_string()
 }
 
+fn default_launch_at_startup() -> bool {
+    true
+}
+
 fn default_retention_hours() -> u32 {
     24
 }
@@ -132,7 +136,7 @@ pub struct AppSettings {
     pub saved_window_pos: Option<(i32, i32)>,
     #[serde(default)]
     pub show_in_taskbar: bool,
-    #[serde(default)]
+    #[serde(default = "default_launch_at_startup")]
     pub launch_at_startup: bool,
     #[serde(default = "default_retention_hours")]
     pub retention_hours: u32,

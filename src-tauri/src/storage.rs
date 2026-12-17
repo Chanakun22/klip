@@ -313,7 +313,12 @@ impl Storage {
         let cutoff = self.effective_cutoff_ms(now);
         let conn = self.conn.lock();
         let purged_ids = if cutoff > 0 {
-            Self::purge_expired_locked(&conn, cutoff)?
+            Self::purge_expired_locked(
+                &conn,
+                cutoff,
+                item.blob_path.as_deref(),
+                item.thumb_path.as_deref(),
+            )?
         } else {
             Vec::new()
         };
@@ -371,24 +376,26 @@ impl Storage {
 
         let saved = Self::get_by_id_locked(&conn, id)?
             .ok_or_else(|| "Inserted clip could not be retrieved".to_string())?;
-        drop(conn);
 
-        // Write-through update of in-memory hot index
-        let mut cache = self.hot_cache.write();
-        if !cache.dirty {
-            if !purged_ids.is_empty() || !pruned_ids.is_empty() {
-                cache
-                    .items
-                    .retain(|c| !purged_ids.contains(&c.id) && !pruned_ids.contains(&c.id));
+        // Write-through update of in-memory hot index while holding `conn` so SQLite & cache order never invert
+        {
+            let mut cache = self.hot_cache.write();
+            if !cache.dirty {
+                if !purged_ids.is_empty() || !pruned_ids.is_empty() {
+                    cache
+                        .items
+                        .retain(|c| !purged_ids.contains(&c.id) && !pruned_ids.contains(&c.id));
+                }
+                let hot = to_hot_item(saved.clone());
+                if let Some(pos) = cache.items.iter().position(|c| c.id == hot.id) {
+                    cache.items[pos] = hot;
+                } else {
+                    cache.items.push(hot);
+                }
+                cache.sort_items();
             }
-            let hot = to_hot_item(saved.clone());
-            if let Some(pos) = cache.items.iter().position(|c| c.id == hot.id) {
-                cache.items[pos] = hot;
-            } else {
-                cache.items.push(hot);
-            }
-            cache.sort_items();
         }
+        drop(conn);
         Ok(saved)
     }
 
@@ -405,16 +412,17 @@ impl Storage {
             params![now, id],
         )
         .map_err(|e| format!("touch_used failed: {e}"))?;
-        drop(conn);
-
-        let mut cache = self.hot_cache.write();
-        if !cache.dirty {
-            if let Some(item) = cache.items.iter_mut().find(|c| c.id == id) {
-                item.updated_at = now;
-                item.use_count += 1;
-                cache.sort_items();
+        {
+            let mut cache = self.hot_cache.write();
+            if !cache.dirty {
+                if let Some(item) = cache.items.iter_mut().find(|c| c.id == id) {
+                    item.updated_at = now;
+                    item.use_count += 1;
+                    cache.sort_items();
+                }
             }
         }
+        drop(conn);
         Ok(())
     }
 
@@ -427,18 +435,19 @@ impl Storage {
         .map_err(|e| format!("toggle_pin failed: {e}"))?;
         let updated =
             Self::get_by_id_locked(&conn, id)?.ok_or_else(|| "Clip not found".to_string())?;
-        drop(conn);
-
-        let mut cache = self.hot_cache.write();
-        if !cache.dirty {
-            if let Some(item) = cache.items.iter_mut().find(|c| c.id == id) {
-                item.pinned = updated.pinned;
-                cache.sort_items();
-            } else {
-                cache.items.push(to_hot_item(updated.clone()));
-                cache.sort_items();
+        {
+            let mut cache = self.hot_cache.write();
+            if !cache.dirty {
+                if let Some(item) = cache.items.iter_mut().find(|c| c.id == id) {
+                    item.pinned = updated.pinned;
+                    cache.sort_items();
+                } else {
+                    cache.items.push(to_hot_item(updated.clone()));
+                    cache.sort_items();
+                }
             }
         }
+        drop(conn);
         Ok(updated)
     }
 
@@ -454,14 +463,15 @@ impl Storage {
         .map_err(|e| format!("update_collection failed: {e}"))?;
         let updated =
             Self::get_by_id_locked(&conn, id)?.ok_or_else(|| "Clip not found".to_string())?;
-        drop(conn);
-
-        let mut cache = self.hot_cache.write();
-        if !cache.dirty {
-            if let Some(item) = cache.items.iter_mut().find(|c| c.id == id) {
-                item.collection = updated.collection.clone();
+        {
+            let mut cache = self.hot_cache.write();
+            if !cache.dirty {
+                if let Some(item) = cache.items.iter_mut().find(|c| c.id == id) {
+                    item.collection = updated.collection.clone();
+                }
             }
         }
+        drop(conn);
         Ok(updated)
     }
 
@@ -482,12 +492,13 @@ impl Storage {
         if let Some((blob, thumb)) = paths {
             Self::remove_unreferenced_blob_locked(&conn, blob.as_deref(), thumb.as_deref());
         }
-        drop(conn);
-
-        let mut cache = self.hot_cache.write();
-        if !cache.dirty {
-            cache.items.retain(|c| c.id != id);
+        {
+            let mut cache = self.hot_cache.write();
+            if !cache.dirty {
+                cache.items.retain(|c| c.id != id);
+            }
         }
+        drop(conn);
         Ok(())
     }
 
@@ -499,15 +510,12 @@ impl Storage {
         if existing.is_some() {
             conn.execute("DELETE FROM clips WHERE id = ?1", params![id])
                 .map_err(|e| format!("soft_remove_clip failed: {e}"))?;
-        }
-        drop(conn);
-
-        if existing.is_some() {
             let mut cache = self.hot_cache.write();
             if !cache.dirty {
                 cache.items.retain(|c| c.id != id);
             }
         }
+        drop(conn);
         Ok(existing)
     }
 
@@ -560,18 +568,19 @@ impl Storage {
                 row_to_clip,
             )
             .map_err(|e| format!("restore_clip lookup failed: {e}"))?;
-        drop(conn);
-
-        let mut cache = self.hot_cache.write();
-        if !cache.dirty {
-            let hot = to_hot_item(restored.clone());
-            if let Some(pos) = cache.items.iter().position(|c| c.id == hot.id) {
-                cache.items[pos] = hot;
-            } else {
-                cache.items.push(hot);
+        {
+            let mut cache = self.hot_cache.write();
+            if !cache.dirty {
+                let hot = to_hot_item(restored.clone());
+                if let Some(pos) = cache.items.iter().position(|c| c.id == hot.id) {
+                    cache.items[pos] = hot;
+                } else {
+                    cache.items.push(hot);
+                }
+                cache.sort_items();
             }
-            cache.sort_items();
         }
+        drop(conn);
         Ok(restored)
     }
 
@@ -603,12 +612,13 @@ impl Storage {
         for (blob, thumb) in blobs {
             Self::remove_unreferenced_blob_locked(&conn, blob.as_deref(), thumb.as_deref());
         }
-        drop(conn);
-
-        let mut cache = self.hot_cache.write();
-        if !cache.dirty {
-            cache.items.retain(|c| c.pinned);
+        {
+            let mut cache = self.hot_cache.write();
+            if !cache.dirty {
+                cache.items.retain(|c| c.pinned);
+            }
         }
+        drop(conn);
         Ok(deleted)
     }
 
@@ -623,8 +633,7 @@ impl Storage {
     pub fn purge_expired_at(&self, now_ms: i64, ttl_ms: i64) -> Result<usize, String> {
         let cutoff = now_ms.saturating_sub(ttl_ms);
         let conn = self.conn.lock();
-        let purged_ids = Self::purge_expired_locked(&conn, cutoff)?;
-        drop(conn);
+        let purged_ids = Self::purge_expired_locked(&conn, cutoff, None, None)?;
 
         let deleted = purged_ids.len();
         if deleted > 0 {
@@ -633,10 +642,16 @@ impl Storage {
                 cache.items.retain(|c| !purged_ids.contains(&c.id));
             }
         }
+        drop(conn);
         Ok(deleted)
     }
 
-    fn purge_expired_locked(conn: &Connection, cutoff_ms: i64) -> Result<Vec<i64>, String> {
+    fn purge_expired_locked(
+        conn: &Connection,
+        cutoff_ms: i64,
+        protect_blob: Option<&str>,
+        protect_thumb: Option<&str>,
+    ) -> Result<Vec<i64>, String> {
         let mut stmt = conn
             .prepare(
                 "SELECT id, blob_path, thumb_path FROM clips
@@ -663,8 +678,10 @@ impl Storage {
         let mut ids = Vec::with_capacity(victims.len());
         for (id, blob, thumb) in victims {
             ids.push(id);
-            if blob.is_some() || thumb.is_some() {
-                Self::remove_unreferenced_blob_locked(conn, blob.as_deref(), thumb.as_deref());
+            let blob_to_rm = blob.as_deref().filter(|p| protect_blob != Some(*p));
+            let thumb_to_rm = thumb.as_deref().filter(|p| protect_thumb != Some(*p));
+            if blob_to_rm.is_some() || thumb_to_rm.is_some() {
+                Self::remove_unreferenced_blob_locked(conn, blob_to_rm, thumb_to_rm);
             }
         }
         Ok(ids)
@@ -764,6 +781,8 @@ impl Storage {
             Vec::new()
         };
 
+        let from_fts5 = !candidates.is_empty();
+
         // Stage 2: If query is < 3 chars OR FTS5 returned 0 (e.g. acronym fuzzy query like `cfgklip`),
         // pull bounded lightweight candidates directly from in-memory hot index (zero SQLite hit).
         let total_count = {
@@ -817,6 +836,10 @@ impl Storage {
                             alt_score = Some(s / 2);
                         }
                     }
+                }
+                if alt_score.is_none() && from_fts5 {
+                    // FTS5 already proved a full-text match (e.g., past the 1024-char snippet)
+                    alt_score = Some(1);
                 }
                 alt_score
             };
