@@ -1,3 +1,4 @@
+use crate::model::ClipKind;
 use iced::widget::{button, container, pick_list, scrollable, text_input, toggler};
 use iced::{Background, Border, Color, Shadow, Theme};
 use windows::core::w;
@@ -42,68 +43,68 @@ impl Palette {
     pub fn light() -> Self {
         Self {
             dark: false,
-            shell_bg: Color::from_rgba8(244, 245, 248, 0.95),
-            sheet_bg: Color::from_rgba8(254, 254, 255, 0.98),
-            section_bg: Color::from_rgba8(255, 255, 255, 0.88),
-            input_bg: Color::from_rgba8(255, 255, 255, 0.96),
-            card_bg: Color::from_rgba8(255, 255, 255, 0.92),
-            card_border: Color::from_rgba8(0, 0, 0, 0.085),
-            pill_bg: Color::from_rgba8(0, 0, 0, 0.045),
-            elevated: Color::from_rgba8(0, 0, 0, 0.045),
-            hover: Color::from_rgba8(0, 0, 0, 0.07),
-            selected: Color::from_rgba8(0, 112, 232, 0.11),
-            selected_border: Color::from_rgba8(0, 112, 232, 0.88),
-            active_pill: Color::from_rgba8(0, 0, 0, 0.09),
+            shell_bg: Color::from_rgba8(235, 241, 250, 0.98),
+            sheet_bg: Color::from_rgba8(248, 250, 254, 0.99),
+            section_bg: Color::from_rgba8(255, 255, 255, 0.92),
+            input_bg: Color::from_rgba8(226, 234, 246, 0.96),
+            card_bg: Color::from_rgba8(248, 250, 254, 0.96),
+            card_border: Color::from_rgba8(15, 23, 42, 0.065),
+            pill_bg: Color::from_rgba8(15, 23, 42, 0.045),
+            elevated: Color::from_rgba8(15, 23, 42, 0.05),
+            hover: Color::from_rgba8(29, 100, 216, 0.075),
+            selected: Color::from_rgba8(29, 100, 216, 0.085),
+            selected_border: Color::from_rgba8(29, 100, 216, 0.90),
+            active_pill: Color::from_rgba8(15, 23, 42, 0.10),
             active_pill_bg: Color::from_rgba8(255, 255, 255, 0.98),
-            border_hairline: Color::from_rgba8(0, 0, 0, 0.085),
-            border_outer: Color::from_rgba8(0, 0, 0, 0.12),
-            text_primary: Color::from_rgb8(24, 24, 27),
-            text_secondary: Color::from_rgba8(24, 24, 27, 0.76),
-            text_muted: Color::from_rgba8(24, 24, 27, 0.64),
-            accent: Color::from_rgb8(0, 112, 232),
-            accent_hover: Color::from_rgb8(0, 96, 204),
-            accent_soft: Color::from_rgba8(0, 112, 232, 0.22),
-            accent_text: Color::from_rgb8(0, 96, 204),
-            danger: Color::from_rgb8(215, 0, 21),
-            danger_soft: Color::from_rgba8(215, 0, 21, 0.12),
-            amber: Color::from_rgb8(184, 98, 0),
-            amber_soft: Color::from_rgba8(255, 149, 0, 0.14),
-            code_bg: Color::from_rgba8(0, 0, 0, 0.045),
-            scrim: Color::from_rgba8(0, 0, 0, 0.32),
+            border_hairline: Color::from_rgba8(15, 23, 42, 0.085),
+            border_outer: Color::from_rgba8(15, 23, 42, 0.13),
+            text_primary: Color::from_rgb8(18, 24, 38),
+            text_secondary: Color::from_rgba8(18, 24, 38, 0.76),
+            text_muted: Color::from_rgba8(18, 24, 38, 0.64),
+            accent: Color::from_rgb8(29, 100, 216),
+            accent_hover: Color::from_rgb8(23, 82, 188),
+            accent_soft: Color::from_rgba8(29, 100, 216, 0.16),
+            accent_text: Color::from_rgb8(23, 82, 188),
+            danger: Color::from_rgb8(210, 24, 36),
+            danger_soft: Color::from_rgba8(210, 24, 36, 0.11),
+            amber: Color::from_rgb8(180, 92, 0),
+            amber_soft: Color::from_rgba8(245, 158, 11, 0.14),
+            code_bg: Color::from_rgba8(15, 23, 42, 0.05),
+            scrim: Color::from_rgba8(15, 23, 42, 0.34),
         }
     }
 
     pub fn dark() -> Self {
         Self {
             dark: true,
-            shell_bg: Color::from_rgba8(24, 25, 29, 0.94),
-            sheet_bg: Color::from_rgba8(32, 33, 38, 0.98),
+            shell_bg: Color::from_rgba8(24, 28, 37, 0.97),
+            sheet_bg: Color::from_rgba8(32, 37, 48, 0.99),
             section_bg: Color::from_rgba8(255, 255, 255, 0.04),
-            input_bg: Color::from_rgba8(15, 16, 20, 0.92),
-            card_bg: Color::from_rgba8(255, 255, 255, 0.042),
-            card_border: Color::from_rgba8(255, 255, 255, 0.085),
+            input_bg: Color::from_rgba8(17, 20, 27, 0.96),
+            card_bg: Color::from_rgba8(255, 255, 255, 0.052),
+            card_border: Color::from_rgba8(255, 255, 255, 0.075),
             pill_bg: Color::from_rgba8(255, 255, 255, 0.055),
-            elevated: Color::from_rgba8(255, 255, 255, 0.06),
+            elevated: Color::from_rgba8(255, 255, 255, 0.065),
             hover: Color::from_rgba8(255, 255, 255, 0.095),
-            selected: Color::from_rgba8(10, 132, 255, 0.16),
-            selected_border: Color::from_rgba8(10, 132, 255, 0.92),
-            active_pill: Color::from_rgba8(255, 255, 255, 0.15),
-            active_pill_bg: Color::from_rgba8(255, 255, 255, 0.16),
-            border_hairline: Color::from_rgba8(255, 255, 255, 0.09),
+            selected: Color::from_rgba8(59, 130, 246, 0.14),
+            selected_border: Color::from_rgba8(96, 165, 250, 0.88),
+            active_pill: Color::from_rgba8(255, 255, 255, 0.14),
+            active_pill_bg: Color::from_rgba8(255, 255, 255, 0.15),
+            border_hairline: Color::from_rgba8(255, 255, 255, 0.085),
             border_outer: Color::from_rgba8(255, 255, 255, 0.13),
-            text_primary: Color::from_rgb8(245, 246, 248),
-            text_secondary: Color::from_rgba8(245, 246, 248, 0.78),
-            text_muted: Color::from_rgba8(245, 246, 248, 0.64),
-            accent: Color::from_rgb8(0, 112, 232),
-            accent_hover: Color::from_rgb8(28, 134, 245),
-            accent_soft: Color::from_rgba8(10, 132, 255, 0.30),
-            accent_text: Color::from_rgb8(116, 190, 255),
-            danger: Color::from_rgb8(255, 92, 82),
-            danger_soft: Color::from_rgba8(255, 69, 58, 0.18),
-            amber: Color::from_rgb8(255, 214, 10),
-            amber_soft: Color::from_rgba8(255, 214, 10, 0.16),
-            code_bg: Color::from_rgba8(0, 0, 0, 0.32),
-            scrim: Color::from_rgba8(0, 0, 0, 0.52),
+            text_primary: Color::from_rgb8(244, 247, 252),
+            text_secondary: Color::from_rgba8(244, 247, 252, 0.78),
+            text_muted: Color::from_rgba8(244, 247, 252, 0.65),
+            accent: Color::from_rgb8(29, 100, 216),
+            accent_hover: Color::from_rgb8(42, 118, 236),
+            accent_soft: Color::from_rgba8(59, 130, 246, 0.24),
+            accent_text: Color::from_rgb8(130, 188, 255),
+            danger: Color::from_rgb8(255, 102, 94),
+            danger_soft: Color::from_rgba8(255, 82, 74, 0.16),
+            amber: Color::from_rgb8(251, 191, 36),
+            amber_soft: Color::from_rgba8(251, 191, 36, 0.15),
+            code_bg: Color::from_rgba8(0, 0, 0, 0.34),
+            scrim: Color::from_rgba8(0, 0, 0, 0.56),
         }
     }
 
@@ -157,7 +158,7 @@ pub fn shell_style(p: Palette) -> impl Fn(&Theme) -> container::Style {
         border: Border {
             color: p.border_outer,
             width: 1.0,
-            radius: 8.0.into(),
+            radius: 12.0.into(),
         },
         text_color: Some(p.text_primary),
         shadow: Shadow::default(),
@@ -182,13 +183,17 @@ pub fn sheet_style(p: Palette) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-pub fn search_box_style(p: Palette) -> impl Fn(&Theme) -> container::Style {
+pub fn search_box_style(p: Palette, focused: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(p.input_bg)),
         border: Border {
-            color: p.border_outer,
+            color: if focused {
+                p.selected_border
+            } else {
+                p.border_hairline
+            },
             width: 1.0,
-            radius: 9.0.into(),
+            radius: 10.0.into(),
         },
         text_color: Some(p.text_primary),
         shadow: Shadow::default(),
@@ -208,8 +213,8 @@ pub fn clip_card_style(p: Palette, selected: bool) -> impl Fn(&Theme) -> contain
             } else {
                 p.card_border
             },
-            width: 1.0,
-            radius: 8.0.into(),
+            width: if selected { 1.5 } else { 1.0 },
+            radius: 10.0.into(),
         },
         text_color: Some(p.text_primary),
         shadow: Shadow::default(),
@@ -254,6 +259,17 @@ pub fn icon_btn_style(
     danger: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
+        if matches!(status, button::Status::Disabled) {
+            return button::Style {
+                background: Some(Background::Color(Color::TRANSPARENT)),
+                text_color: p.text_muted,
+                border: Border {
+                    radius: 7.0.into(),
+                    ..Default::default()
+                },
+                shadow: Shadow::default(),
+            };
+        }
         let bg = if danger && matches!(status, button::Status::Hovered | button::Status::Pressed) {
             p.danger_soft
         } else if active {
@@ -386,9 +402,140 @@ pub fn filter_tab_style(
                     p.border_hairline
                 },
                 width: if selected { 0.0 } else { 1.0 },
-                radius: 14.0.into(),
+                radius: 8.0.into(),
             },
             shadow: Shadow::default(),
+        }
+    }
+}
+
+pub fn pause_pill_btn_style(
+    p: Palette,
+    paused: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let bg = if paused {
+            p.amber_soft
+        } else if matches!(status, button::Status::Pressed) {
+            p.active_pill
+        } else if matches!(status, button::Status::Hovered) {
+            p.hover
+        } else {
+            p.pill_bg
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: if paused { p.amber } else { p.text_secondary },
+            border: Border {
+                color: if paused { p.amber } else { p.border_hairline },
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+pub fn dock_bar_style(p: Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(p.sheet_bg)),
+        border: Border::default(),
+        text_color: Some(p.text_primary),
+        shadow: Shadow::default(),
+    }
+}
+
+pub fn keycap_badge_style(p: Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(p.pill_bg)),
+        border: Border {
+            color: p.border_hairline,
+            width: 1.0,
+            radius: 5.0.into(),
+        },
+        text_color: Some(p.text_muted),
+        shadow: Shadow::default(),
+    }
+}
+
+pub fn nav_tab_btn_style(
+    p: Palette,
+    active: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let bg = match status {
+            button::Status::Pressed => p.active_pill,
+            button::Status::Hovered => p.hover,
+            _ => {
+                if active {
+                    p.accent_soft
+                } else {
+                    Color::TRANSPARENT
+                }
+            }
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: if active {
+                p.accent_text
+            } else {
+                p.text_secondary
+            },
+            border: Border {
+                radius: 8.0.into(),
+                ..Default::default()
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+pub fn kind_tile_colors(p: Palette, kind: ClipKind) -> (Color, Color) {
+    if p.dark {
+        match kind {
+            ClipKind::Code => (
+                Color::from_rgba8(167, 139, 250, 0.16),
+                Color::from_rgb8(196, 181, 253),
+            ),
+            ClipKind::Link => (
+                Color::from_rgba8(59, 130, 246, 0.18),
+                Color::from_rgb8(125, 185, 255),
+            ),
+            ClipKind::File => (
+                Color::from_rgba8(251, 191, 36, 0.16),
+                Color::from_rgb8(252, 211, 77),
+            ),
+            ClipKind::Image => (
+                Color::from_rgba8(52, 211, 153, 0.16),
+                Color::from_rgb8(110, 231, 183),
+            ),
+            _ => (
+                Color::from_rgba8(59, 130, 246, 0.18),
+                Color::from_rgb8(125, 185, 255),
+            ),
+        }
+    } else {
+        match kind {
+            ClipKind::Code => (
+                Color::from_rgba8(124, 58, 237, 0.11),
+                Color::from_rgb8(109, 40, 217),
+            ),
+            ClipKind::Link => (
+                Color::from_rgba8(29, 100, 216, 0.11),
+                Color::from_rgb8(29, 100, 216),
+            ),
+            ClipKind::File => (
+                Color::from_rgba8(217, 119, 6, 0.12),
+                Color::from_rgb8(180, 83, 9),
+            ),
+            ClipKind::Image => (
+                Color::from_rgba8(5, 150, 105, 0.11),
+                Color::from_rgb8(4, 120, 87),
+            ),
+            _ => (
+                Color::from_rgba8(29, 100, 216, 0.11),
+                Color::from_rgb8(29, 100, 216),
+            ),
         }
     }
 }
@@ -463,20 +610,37 @@ pub fn action_btn_style(
     danger: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
+        if matches!(status, button::Status::Disabled) {
+            return button::Style {
+                background: Some(Background::Color(p.pill_bg)),
+                text_color: p.text_muted,
+                border: Border {
+                    color: p.border_hairline,
+                    width: 1.0,
+                    radius: 7.0.into(),
+                },
+                shadow: Shadow::default(),
+            };
+        }
         let (bg, fg, border_col) = if primary {
-            let b = if matches!(status, button::Status::Hovered) {
-                p.accent_hover
-            } else {
-                p.accent
+            let b = match status {
+                button::Status::Hovered => p.accent_hover,
+                button::Status::Pressed => p.accent,
+                _ => p.accent,
             };
             (b, Color::WHITE, Color::TRANSPARENT)
         } else if danger {
-            (p.danger_soft, p.danger, p.danger)
+            let (b, fg_col) = match status {
+                button::Status::Pressed => (p.danger, Color::WHITE),
+                button::Status::Hovered => (p.danger_soft, p.danger),
+                _ => (Color::TRANSPARENT, p.danger),
+            };
+            (b, fg_col, p.danger)
         } else {
-            let b = if matches!(status, button::Status::Hovered) {
-                p.hover
-            } else {
-                p.elevated
+            let b = match status {
+                button::Status::Pressed => p.active_pill,
+                button::Status::Hovered => p.hover,
+                _ => p.elevated,
             };
             (b, p.text_primary, p.border_hairline)
         };
@@ -693,6 +857,21 @@ mod tests {
                 "{name}: sheet_style must not set non-zero shadow (iced_tiny_skia unclipped damage bug)"
             );
             assert_eq!(
+                search_box_style(p, false)(&theme).shadow.color.a,
+                0.0,
+                "{name}: search_box_style(false) must not set non-zero shadow"
+            );
+            assert_eq!(
+                search_box_style(p, true)(&theme).shadow.color.a,
+                0.0,
+                "{name}: search_box_style(true) must not set non-zero shadow"
+            );
+            assert_ne!(
+                search_box_style(p, false)(&theme).border.color,
+                search_box_style(p, true)(&theme).border.color,
+                "{name}: focused search_box_style must expose a distinct focus-visible border"
+            );
+            assert_eq!(
                 grouped_section_style(p)(&theme).shadow.color.a,
                 0.0,
                 "{name}: grouped_section_style must not set non-zero shadow"
@@ -726,14 +905,44 @@ mod tests {
                 assert_eq!(
                     action_btn_style(p, true, false)(&theme, status).shadow.color.a,
                     0.0,
-                    "{name}: action_btn_style must not set non-zero shadow"
+                    "{name}: action_btn_style(primary) must not set non-zero shadow"
+                );
+                assert_eq!(
+                    action_btn_style(p, false, true)(&theme, status).shadow.color.a,
+                    0.0,
+                    "{name}: action_btn_style(danger) must not set non-zero shadow"
+                );
+                assert_eq!(
+                    action_btn_style(p, false, false)(&theme, status).shadow.color.a,
+                    0.0,
+                    "{name}: action_btn_style(neutral) must not set non-zero shadow"
+                );
+                assert_eq!(
+                    icon_btn_style(p, false, false)(&theme, status).shadow.color.a,
+                    0.0,
+                    "{name}: icon_btn_style must not set non-zero shadow"
                 );
                 assert_eq!(
                     token_remove_btn_style(p)(&theme, status).shadow.color.a,
                     0.0,
                     "{name}: token_remove_btn_style must not set non-zero shadow"
                 );
+                assert_eq!(
+                    pause_pill_btn_style(p, false)(&theme, status).shadow.color.a,
+                    0.0,
+                    "{name}: pause_pill_btn_style must not set non-zero shadow"
+                );
             }
+            assert_eq!(
+                dock_bar_style(p)(&theme).shadow.color.a,
+                0.0,
+                "{name}: dock_bar_style must not set non-zero shadow"
+            );
+            assert_eq!(
+                keycap_badge_style(p)(&theme).shadow.color.a,
+                0.0,
+                "{name}: keycap_badge_style must not set non-zero shadow"
+            );
         }
     }
 }

@@ -32,15 +32,15 @@ use crate::{
 };
 
 const MAX_IMAGE_CACHE: usize = 64;
-const ROW_HEIGHT: f32 = 50.0;
-const ROW_LIST_SPACING: f32 = 4.0;
-const ROW_RIGHT_SLOT_WIDTH: f32 = 58.0;
+const ROW_HEIGHT: f32 = 60.0;
+const ROW_LIST_SPACING: f32 = 8.0;
+const ROW_RIGHT_SLOT_WIDTH: f32 = 56.0;
 /// Available horizontal width (px) for the single-line title inside the 384px overlay:
-/// 384 - 2 (shell border) - 21 (list L/R pad) - 20 (card L/R pad) - 2 (card border)
-/// - 24 (left icon) - 9 (badge gap) - 6 (right gap) - 58 (right slot) = 242px.
-pub const ROW_TITLE_MAX_PX: f32 = 242.0;
-/// Same calculation with a 32px image/file thumbnail instead of a 24px icon badge.
-pub const ROW_IMAGE_TITLE_MAX_PX: f32 = 234.0;
+/// 384 - 2 (shell border) - 28 (list L/R pad 14+14) - 24 (card L/R pad 12+12) - 3 (card border)
+/// - 36 (left 36px icon/thumb tile) - 11 (badge gap) - 6 (right gap) - 56 (right 2-icon slot) = 218px.
+pub const ROW_TITLE_MAX_PX: f32 = 218.0;
+/// Uniform 36px left anchor for both icon tiles and image thumbnails.
+pub const ROW_IMAGE_TITLE_MAX_PX: f32 = 218.0;
 const UNDO_WINDOW_SECS: u64 = 5;
 const TOAST_DURATION_MS: u64 = 2200;
 const CLEAR_CONFIRM_SECS: u64 = 4;
@@ -256,6 +256,7 @@ pub enum SecondaryKindChoice {
     File,
 }
 
+#[allow(dead_code)]
 impl SecondaryKindChoice {
     const ALL: &'static [Self] = &[Self::Code, Self::Link, Self::Color, Self::File];
 
@@ -540,6 +541,22 @@ pub fn should_accept_hover(
     !ignore_until.is_some_and(|until| now < until)
 }
 
+fn next_hover_on_enter(idx: usize, item_count: usize, overlay_open: bool) -> Option<usize> {
+    if overlay_open || idx >= item_count {
+        None
+    } else {
+        Some(idx)
+    }
+}
+
+fn next_hover_on_exit(current: Option<usize>, idx: usize) -> Option<usize> {
+    if current == Some(idx) {
+        None
+    } else {
+        current
+    }
+}
+
 /// Prevents `Space` Quick Look invocation in Stage-2 from injecting a leading space into search.
 pub fn should_ignore_query_space(
     prev_query: &str,
@@ -631,6 +648,7 @@ pub enum Message {
     SelectFilter(FilterId),
     SelectSecondaryKind(SecondaryKindChoice),
     HoverRow(usize),
+    HoverExit(usize),
     PasteClip(i64, bool),
     TransformPaste(i64, &'static str),
     CopyOnly(i64, bool),
@@ -697,6 +715,7 @@ pub struct KlipIced {
     total_count: usize,
     search_ms: f64,
     selected_index: usize,
+    hovered_index: Option<usize>,
     ignore_hover_until: Option<Instant>,
     modifiers: Modifiers,
     search_input_id: text_input::Id,
@@ -771,6 +790,7 @@ impl KlipIced {
             total_count: 0,
             search_ms: 0.0,
             selected_index: 0,
+            hovered_index: None,
             ignore_hover_until: None,
             modifiers: Modifiers::empty(),
             search_input_id: text_input::Id::new("klip-search-input"),
@@ -859,6 +879,7 @@ impl KlipIced {
     }
 
     fn arm_hover_guard(&mut self, ms: u64) {
+        self.hovered_index = None;
         self.ignore_hover_until = Some(Instant::now() + Duration::from_millis(ms));
     }
 
@@ -936,6 +957,7 @@ impl KlipIced {
                 self.items = resp.items;
                 if self.items.is_empty() {
                     self.selected_index = 0;
+                    self.hovered_index = None;
                 } else if let Some(aid) = anchor_clip_id {
                     if let Some(pos) = self.items.iter().position(|c| c.id == aid) {
                         self.selected_index = pos;
@@ -944,6 +966,9 @@ impl KlipIced {
                     }
                 } else {
                     self.selected_index = self.selected_index.min(self.items.len() - 1);
+                }
+                if self.hovered_index.is_some_and(|i| i >= self.items.len()) {
+                    self.hovered_index = None;
                 }
 
                 // Queue thumbnail decodes for up to 48 image/file clips across the list
@@ -1087,44 +1112,50 @@ impl KlipIced {
     }
 
     /// Unified keyboard command reducer shared by Stage-1 non-activating hook and Stage-2 iced events.
+    fn apply_escape_action(&mut self, action: EscapeAction) -> Task<Message> {
+        match action {
+            EscapeAction::CloseContextMenu => {
+                self.context_menu_item = None;
+            }
+            EscapeAction::CloseQuickLook => {
+                self.quicklook_item = None;
+            }
+            EscapeAction::CloseSettings => {
+                self.settings_open = false;
+                self.confirm_clear_until = None;
+                self.palette = Palette::for_theme(&self.settings.theme);
+                self.lang = i18n::resolve_lang(&self.settings.language);
+                self.type_scale = TypeScale::for_setting(&self.settings.font_size);
+                if self.hwnd != 0 && self.query.is_empty() {
+                    win32_overlay::demote_to_noactivate(HWND(self.hwnd as *mut _));
+                }
+            }
+            EscapeAction::ClearQuery => {
+                self.query.clear();
+                self.selected_index = 0;
+                self.arm_hover_guard(160);
+                return self.refresh_list(None);
+            }
+            EscapeAction::HideOverlay => {
+                self.hovered_index = None;
+                if self.hwnd != 0 {
+                    win32_overlay::hide_overlay(HWND(self.hwnd as *mut _));
+                    self.clear_image_cache();
+                }
+            }
+        }
+        Task::none()
+    }
+
     fn handle_overlay_key(&mut self, key: OverlayKey) -> Task<Message> {
         if key == OverlayKey::Escape {
-            match resolve_escape_action(
+            let action = resolve_escape_action(
                 self.context_menu_item.is_some(),
                 self.quicklook_item.is_some(),
                 self.settings_open,
                 !self.query.is_empty(),
-            ) {
-                EscapeAction::CloseContextMenu => {
-                    self.context_menu_item = None;
-                }
-                EscapeAction::CloseQuickLook => {
-                    self.quicklook_item = None;
-                }
-                EscapeAction::CloseSettings => {
-                    self.settings_open = false;
-                    self.confirm_clear_until = None;
-                    self.palette = Palette::for_theme(&self.settings.theme);
-                    self.lang = i18n::resolve_lang(&self.settings.language);
-                    self.type_scale = TypeScale::for_setting(&self.settings.font_size);
-                    if self.hwnd != 0 && self.query.is_empty() {
-                        win32_overlay::demote_to_noactivate(HWND(self.hwnd as *mut _));
-                    }
-                }
-                EscapeAction::ClearQuery => {
-                    self.query.clear();
-                    self.selected_index = 0;
-                    self.arm_hover_guard(160);
-                    return self.refresh_list(None);
-                }
-                EscapeAction::HideOverlay => {
-                    if self.hwnd != 0 {
-                        win32_overlay::hide_overlay(HWND(self.hwnd as *mut _));
-                        self.clear_image_cache();
-                    }
-                }
-            }
-            return Task::none();
+            );
+            return self.apply_escape_action(action);
         }
 
         if self.settings_open {
@@ -1486,6 +1517,7 @@ impl KlipIced {
                     Task::batch([list_task, scroll_top])
                 }
                 UiEvent::Hidden => {
+                    self.hovered_index = None;
                     self.context_menu_item = None;
                     self.quicklook_item = None;
                     self.settings_open = false;
@@ -1544,6 +1576,10 @@ impl KlipIced {
                     iced::exit()
                 }
             },
+            Message::IcedEvent(Event::Mouse(iced::mouse::Event::CursorLeft)) => {
+                self.hovered_index = None;
+                Task::none()
+            }
             Message::IcedEvent(Event::Keyboard(keyboard::Event::ModifiersChanged(m))) => {
                 self.modifiers = m;
                 Task::none()
@@ -1652,16 +1688,22 @@ impl KlipIced {
                 self.update(Message::SelectFilter(choice.into_filter()))
             }
             Message::HoverRow(idx) => {
-                if self.selected_index != idx
-                    && should_accept_hover(
-                        Instant::now(),
-                        self.ignore_hover_until,
-                        self.any_overlay_open(),
-                    )
-                    && idx < self.items.len()
-                {
-                    self.selected_index = idx;
+                if should_accept_hover(
+                    Instant::now(),
+                    self.ignore_hover_until,
+                    self.any_overlay_open(),
+                ) {
+                    if let Some(valid) =
+                        next_hover_on_enter(idx, self.items.len(), self.any_overlay_open())
+                    {
+                        self.hovered_index = Some(valid);
+                        self.selected_index = valid;
+                    }
                 }
+                Task::none()
+            }
+            Message::HoverExit(idx) => {
+                self.hovered_index = next_hover_on_exit(self.hovered_index, idx);
                 Task::none()
             }
             Message::PasteClip(id, explicit_plain) => {
@@ -1839,21 +1881,15 @@ impl KlipIced {
                 }
             }
             Message::CloseTopOverlay => {
-                if self.context_menu_item.is_some() {
-                    self.context_menu_item = None;
-                } else if self.quicklook_item.is_some() {
-                    self.quicklook_item = None;
-                } else if self.settings_open {
-                    self.settings_open = false;
-                    self.confirm_clear_until = None;
-                    self.palette = Palette::for_theme(&self.settings.theme);
-                    self.lang = i18n::resolve_lang(&self.settings.language);
-                    self.type_scale = TypeScale::for_setting(&self.settings.font_size);
-                    if self.hwnd != 0 && self.query.is_empty() {
-                        win32_overlay::demote_to_noactivate(HWND(self.hwnd as *mut _));
-                    }
-                }
-                Task::none()
+                // Close button dismisses the topmost modal layer, or hides the overlay directly
+                // (bypassing ClearQuery so clicking the title-bar X always closes the window).
+                let action = resolve_escape_action(
+                    self.context_menu_item.is_some(),
+                    self.quicklook_item.is_some(),
+                    self.settings_open,
+                    false,
+                );
+                self.apply_escape_action(action)
             }
             Message::OpenSettings => {
                 self.context_menu_item = None;
@@ -2099,10 +2135,9 @@ impl KlipIced {
         }
 
         let mut shell_col = column![
+            self.view_title_bar(),
             self.view_header(),
-            self.view_filters(),
             self.view_paused_banner(),
-            hairline(p),
             self.view_clip_list(),
         ]
         .width(Length::Fill)
@@ -2132,148 +2167,126 @@ impl KlipIced {
         stack(layers).width(Length::Fill).height(Length::Fill).into()
     }
 
+    /// Clean Windows 11 Fluent 2 Title Bar: Blue App Badge + Title on left, Pause & Close on right.
+    fn view_title_bar(&self) -> Element<'_, Message> {
+        let p = self.palette;
+        let ts = self.type_scale;
+        let is_free = self.settings.window_position_mode == "free";
+        let paused = self.settings.paused;
+
+        let app_badge = container(icon(ui_icons::CLIPBOARD, 14.5, Color::WHITE))
+            .width(Length::Fixed(26.0))
+            .height(Length::Fixed(26.0))
+            .center_x(Length::Fixed(26.0))
+            .center_y(Length::Fixed(26.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.accent)),
+                border: Border {
+                    radius: 7.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+
+        let title_brand: Element<'_, Message> = {
+            let brand_row = row![
+                app_badge,
+                ui_text("Klip")
+                    .font(UI_FONT_SEMIBOLD)
+                    .size(ts.heading)
+                    .line_height(ts.line_height)
+                    .color(p.text_primary)
+                    .shaping(text::Shaping::Advanced),
+            ]
+            .spacing(9)
+            .align_y(Alignment::Center);
+
+            if is_free {
+                mouse_area(brand_row).on_press(Message::StartDrag).into()
+            } else {
+                brand_row.into()
+            }
+        };
+
+        let pause_btn = button(icon(
+            if paused { ui_icons::PLAY } else { ui_icons::PAUSE },
+            14.0,
+            if paused { p.amber } else { p.text_secondary },
+        ))
+        .padding(6)
+        .style(ui_theme::icon_btn_style(p, paused, false))
+        .on_press(Message::TogglePause);
+
+        let close_btn = button(icon(ui_icons::CLOSE, 14.5, p.text_secondary))
+            .padding(6)
+            .style(ui_theme::icon_btn_style(p, false, false))
+            .on_press(Message::CloseTopOverlay);
+
+        container(
+            row![
+                title_brand,
+                horizontal_space(),
+                pause_btn,
+                close_btn,
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        )
+        .padding(Padding {
+            top: 12.0,
+            right: 14.0,
+            bottom: 6.0,
+            left: 14.0,
+        })
+        .width(Length::Fill)
+        .into()
+    }
+
+    /// Full-width recessed Fluent 2 search bar.
     fn view_header(&self) -> Element<'_, Message> {
         let p = self.palette;
         let ts = self.type_scale;
         let s = self.lang.strings();
-        let is_free = self.settings.window_position_mode == "free";
-
-        let mut items: Vec<Element<'_, Message>> = Vec::new();
-        if is_free {
-            let grip = mouse_area(
-                container(icon(ui_icons::GRIP, 14.0, p.text_muted))
-                    .padding([5, 2])
-                    .center_y(Length::Fixed(28.0)),
-            )
-            .on_press(Message::StartDrag);
-            items.push(grip.into());
-        }
 
         let search_input = text_input(s.search_placeholder, &self.query)
             .id(self.search_input_id.clone())
             .on_input(Message::QueryChanged)
             .font(UI_FONT)
             .size(ts.body)
-            .padding([4, 2])
+            .padding([5, 2])
             .width(Length::Fill)
             .style(ui_theme::search_input_style(p));
 
         let mut search_row = row![
-            icon(ui_icons::SEARCH, 14.0, p.text_muted),
+            icon(ui_icons::SEARCH, 15.0, p.text_muted),
             container(mouse_area(search_input).on_press(Message::ActivateSearch))
                 .width(Length::Fill)
                 .clip(true),
         ]
-        .spacing(7)
+        .spacing(8)
         .align_y(Alignment::Center);
 
         if !self.query.is_empty() {
             search_row = search_row.push(
-                button(icon(ui_icons::CLOSE, 12.0, p.text_secondary))
-                    .padding(6)
+                button(icon(ui_icons::CLOSE, 12.5, p.text_secondary))
+                    .padding(5)
                     .style(ui_theme::icon_btn_style(p, false, false))
                     .on_press(Message::ClearQuery),
             );
         }
 
+        let search_focused = win32_overlay::is_active_mode() && !self.any_overlay_open();
         let search_box = container(search_row)
-            .padding([6, 11])
+            .padding([6, 12])
             .width(Length::Fill)
-            .style(ui_theme::search_box_style(p));
-        items.push(search_box.into());
+            .style(ui_theme::search_box_style(p, search_focused));
 
-        // Single clean Settings button (Pause lives in Settings + Tray + Paused Banner; Quick Look = Space)
-        let settings_btn = button(icon(
-            ui_icons::SETTINGS,
-            15.0,
-            if self.settings_open {
-                p.accent_text
-            } else {
-                p.text_secondary
-            },
-        ))
-        .padding(7)
-        .style(ui_theme::icon_btn_style(p, self.settings_open, false))
-        .on_press(Message::OpenSettings);
-
-        items.push(settings_btn.into());
-
-        let header_row = row(items).spacing(7).align_y(Alignment::Center);
-
-        container(header_row)
+        container(search_box)
             .padding(Padding {
-                top: 10.0,
-                right: 12.0,
-                bottom: 6.0,
-                left: 12.0,
-            })
-            .width(Length::Fill)
-            .into()
-    }
-
-    fn view_filters(&self) -> Element<'_, Message> {
-        let p = self.palette;
-        let ts = self.type_scale;
-        let lang = self.lang;
-        let s = lang.strings();
-        let secondary_active = SecondaryKindChoice::from_filter(self.active_filter);
-
-        let primary_filters: [(FilterId, &str); 4] = [
-            (FilterId::All, s.filter_all),
-            (FilterId::Pinned, s.filter_pinned),
-            (FilterId::Kind(ClipKind::Text), s.filter_text),
-            (FilterId::Kind(ClipKind::Image), s.filter_image),
-        ];
-
-        let mut segments: Vec<Element<'_, Message>> = primary_filters
-            .iter()
-            .map(|&(fid, label)| {
-                let selected = self.active_filter == fid;
-                button(
-                    ui_text(label)
-                        .font(if selected { UI_FONT_SEMIBOLD } else { UI_FONT })
-                        .size(ts.label)
-                        .line_height(ts.line_height)
-                        .shaping(text::Shaping::Advanced),
-                )
-                .padding([5, 9])
-                .style(ui_theme::filter_tab_style(p, selected))
-                .on_press(Message::SelectFilter(fid))
-                .into()
-            })
-            .collect();
-
-        let secondary_options: Vec<LocalizedOption<SecondaryKindChoice>> = SecondaryKindChoice::ALL
-            .iter()
-            .map(|&c| LocalizedOption::new(c, c.label(lang)))
-            .collect();
-        let secondary_selected = secondary_active.map(|c| LocalizedOption::new(c, c.label(lang)));
-
-        let secondary_picker = ui_pick_list(
-            secondary_options,
-            secondary_selected,
-            |opt| Message::SelectSecondaryKind(opt.value),
-        )
-        .placeholder(s.filter_more)
-        .font(UI_FONT)
-        .text_size(ts.label)
-        .text_shaping(text::Shaping::Advanced)
-        .padding([5, 9])
-        .style(ui_theme::secondary_filter_pick_style(
-            p,
-            secondary_active.is_some(),
-        ))
-        .menu_style(ui_theme::pick_menu_style(p));
-
-        segments.push(horizontal_space().into());
-        segments.push(secondary_picker.into());
-
-        container(row(segments).spacing(5).align_y(Alignment::Center))
-            .padding(Padding {
-                top: 2.0,
-                right: 12.0,
-                bottom: 9.0,
-                left: 12.0,
+                top: 4.0,
+                right: 14.0,
+                bottom: 10.0,
+                left: 14.0,
             })
             .width(Length::Fill)
             .into()
@@ -2407,8 +2420,9 @@ impl KlipIced {
         if let Some(ref err) = self.error {
             return container(
                 column![
+                    kind_badge_box(icon(ui_icons::ALERT_CIRCLE, 18.0, p.danger), p),
                     ui_text(s.load_error_title)
-                        .font(UI_FONT)
+                        .font(UI_FONT_SEMIBOLD)
                         .size(ts.body)
                         .line_height(ts.line_height)
                         .color(p.danger)
@@ -2420,7 +2434,7 @@ impl KlipIced {
                         .color(p.text_muted)
                         .shaping(text::Shaping::Advanced),
                 ]
-                .spacing(6)
+                .spacing(7)
                 .align_x(Alignment::Center),
             )
             .width(Length::Fill)
@@ -2431,37 +2445,93 @@ impl KlipIced {
         }
 
         if self.items.is_empty() {
-            let (title, desc) = if self.active_filter == FilterId::Pinned && self.query.is_empty() {
-                (s.empty_pinned_title, s.empty_pinned_desc)
-            } else if !self.query.is_empty() {
-                (s.empty_search_title, s.empty_search_desc)
-            } else {
-                (s.empty_history_title, s.empty_history_desc)
-            };
-            return container(
-                column![
-                    ui_text(title)
-                        .font(UI_FONT)
-                        .size(ts.body)
-                        .line_height(ts.line_height)
-                        .color(p.text_primary)
-                        .shaping(text::Shaping::Advanced),
-                    ui_text(desc)
-                        .font(UI_FONT)
-                        .size(ts.caption)
-                        .line_height(ts.line_height)
-                        .color(p.text_muted)
-                        .shaping(text::Shaping::Advanced),
-                ]
-                .spacing(5)
-                .align_x(Alignment::Center),
-            )
-            .padding(20)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .into();
+            let (empty_icon, icon_col, title, desc) =
+                if self.active_filter == FilterId::Pinned && self.query.is_empty() {
+                    (ui_icons::PIN, p.amber, s.empty_pinned_title, s.empty_pinned_desc)
+                } else if !self.query.is_empty() {
+                    (
+                        ui_icons::SEARCH,
+                        p.accent_text,
+                        s.empty_search_title,
+                        s.empty_search_desc,
+                    )
+                } else {
+                    (
+                        ui_icons::CLIPBOARD,
+                        p.text_secondary,
+                        s.empty_history_title,
+                        s.empty_history_desc,
+                    )
+                };
+            let mut empty_col = column![
+                kind_badge_box(icon(empty_icon, 18.0, icon_col), p),
+                ui_text(title)
+                    .font(UI_FONT_SEMIBOLD)
+                    .size(ts.body)
+                    .line_height(ts.line_height)
+                    .color(p.text_primary)
+                    .shaping(text::Shaping::Advanced),
+                ui_text(desc)
+                    .font(UI_FONT)
+                    .size(ts.caption)
+                    .line_height(ts.line_height)
+                    .color(p.text_muted)
+                    .shaping(text::Shaping::Advanced),
+            ]
+            .spacing(6)
+            .align_x(Alignment::Center);
+
+            if !self.query.is_empty() {
+                empty_col = empty_col.push(
+                    container(
+                        button(
+                            ui_text(s.empty_clear_search_btn)
+                                .font(UI_FONT)
+                                .size(ts.caption)
+                                .line_height(ts.line_height)
+                                .shaping(text::Shaping::Advanced),
+                        )
+                        .padding([5, 12])
+                        .style(ui_theme::action_btn_style(p, false, false))
+                        .on_press(Message::ClearQuery),
+                    )
+                    .padding(Padding {
+                        top: 6.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    }),
+                );
+            } else if self.active_filter == FilterId::Pinned {
+                empty_col = empty_col.push(
+                    container(
+                        button(
+                            ui_text(s.filter_all)
+                                .font(UI_FONT)
+                                .size(ts.caption)
+                                .line_height(ts.line_height)
+                                .shaping(text::Shaping::Advanced),
+                        )
+                        .padding([5, 12])
+                        .style(ui_theme::action_btn_style(p, false, false))
+                        .on_press(Message::SelectFilter(FilterId::All)),
+                    )
+                    .padding(Padding {
+                        top: 6.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    }),
+                );
+            }
+
+            return container(empty_col)
+                .padding(20)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .into();
         }
 
         let rows: Vec<Element<'_, Message>> = self
@@ -2475,10 +2545,10 @@ impl KlipIced {
             column(rows)
                 .spacing(ROW_LIST_SPACING)
                 .padding(Padding {
-                    top: 6.0,
-                    right: 13.0,
-                    bottom: 8.0,
-                    left: 8.0,
+                    top: 2.0,
+                    right: 14.0,
+                    bottom: 10.0,
+                    left: 14.0,
                 })
                 .width(Length::Fill),
         )
@@ -2519,36 +2589,44 @@ impl KlipIced {
                     has_thumb = true;
                     container(
                         iced_image(handle.clone())
-                            .width(Length::Fixed(32.0))
-                            .height(Length::Fixed(32.0))
+                            .width(Length::Fixed(36.0))
+                            .height(Length::Fixed(36.0))
                             .content_fit(iced::ContentFit::Contain),
                     )
-                    .width(Length::Fixed(32.0))
-                    .height(Length::Fixed(32.0))
+                    .width(Length::Fixed(36.0))
+                    .height(Length::Fixed(36.0))
                     .into()
                 } else {
-                    kind_badge_box(icon(ui_icons::IMAGE, 14.5, p.text_muted), p)
+                    kind_badge_box(icon(ui_icons::IMAGE, 16.5, p.text_muted), p)
                 }
             } else if item.kind == ClipKind::Color {
                 let swatch = parse_css_color(item.text_content.as_deref().unwrap_or(""))
                     .unwrap_or(p.accent);
                 let dot = container(vertical_space().height(0))
-                    .width(Length::Fixed(18.0))
-                    .height(Length::Fixed(18.0))
+                    .width(Length::Fixed(22.0))
+                    .height(Length::Fixed(22.0))
                     .style(move |_| container::Style {
                         background: Some(Background::Color(swatch)),
                         border: Border {
                             color: p.border_outer,
                             width: 1.0,
-                            radius: 5.0.into(),
+                            radius: 6.0.into(),
                         },
                         ..Default::default()
                     });
                 container(dot)
-                    .width(Length::Fixed(24.0))
-                    .height(Length::Fixed(24.0))
-                    .center_x(Length::Fixed(24.0))
-                    .center_y(Length::Fixed(24.0))
+                    .width(Length::Fixed(36.0))
+                    .height(Length::Fixed(36.0))
+                    .center_x(Length::Fixed(36.0))
+                    .center_y(Length::Fixed(36.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(p.pill_bg)),
+                        border: Border {
+                            radius: 9.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    })
                     .into()
             } else {
                 let bytes = match item.kind {
@@ -2558,16 +2636,20 @@ impl KlipIced {
                     ClipKind::Image => ui_icons::IMAGE,
                     _ => ui_icons::FILE_TEXT,
                 };
-                let tint = if is_selected {
-                    p.accent_text
-                } else {
-                    p.text_muted
-                };
-                container(icon(bytes, 15.0, tint))
-                    .width(Length::Fixed(24.0))
-                    .height(Length::Fixed(24.0))
-                    .center_x(Length::Fixed(24.0))
-                    .center_y(Length::Fixed(24.0))
+                let (tile_bg, tile_fg) = ui_theme::kind_tile_colors(p, item.kind);
+                container(icon(bytes, 18.0, tile_fg))
+                    .width(Length::Fixed(36.0))
+                    .height(Length::Fixed(36.0))
+                    .center_x(Length::Fixed(36.0))
+                    .center_y(Length::Fixed(36.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(tile_bg)),
+                        border: Border {
+                            radius: 9.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    })
                     .into()
             }
         };
@@ -2589,9 +2671,9 @@ impl KlipIced {
             ts,
         );
 
-        // Metadata line (no duplicate dimensions; hides Windows surrogate hosts like svchost)
-        let meta_parts = build_clip_meta_parts(item, self.lang);
-        let meta_widget = ui_text(meta_parts.join(" · "))
+        // Restrained metadata line: clean relative time only (zero visual clutter)
+        let rel_time = i18n::format_relative_time(self.lang, item.updated_at);
+        let meta_widget = ui_text(rel_time)
             .font(UI_FONT)
             .size(ts.caption)
             .line_height(ts.line_height)
@@ -2600,76 +2682,57 @@ impl KlipIced {
             .shaping(text::Shaping::Advanced);
 
         // Left-click pastes; Right-click opens Context Action Menu.
-        // Whole-row mouse_area below handles hover across BOTH body and right_slot seamlessly.
         let body_clickable = mouse_area(
             row![
                 left_badge,
                 column![title_widget, meta_widget]
-                    .spacing(2)
+                    .spacing(3)
                     .width(Length::Fill),
             ]
-            .spacing(9)
+            .spacing(11)
             .align_y(Alignment::Center)
             .width(Length::Fill),
         )
         .on_press(Message::PasteClip(item.id, false))
         .on_right_press(Message::OpenContextMenu(item.id));
 
-        // Fixed-width right slot -> ZERO layout shift on hover, clean Apple HIG icon buttons
-        let right_slot_content: Element<'a, Message> = if is_selected {
+        // Hover-revealed right slot with fixed width (zero horizontal reflow on hover):
+        // - Hovered row: [Pin] + [More] action buttons
+        // - Unhovered pinned row: quiet filled pin indicator (persistent state)
+        // - Unhovered normal row: clean empty reserved slot
+        let is_hovered = self.hovered_index == Some(idx);
+        let right_content: Element<'a, Message> = if is_hovered {
             let pin_svg = if item.pinned {
                 ui_icons::PIN_FILLED
             } else {
                 ui_icons::PIN
             };
-            let pin_color = if item.pinned { p.amber } else { p.text_secondary };
-            let pin_btn = button(icon(pin_svg, 13.5, pin_color))
+            let pin_color = if item.pinned {
+                p.accent
+            } else {
+                p.text_secondary
+            };
+            let pin_btn = button(icon(pin_svg, 14.5, pin_color))
                 .padding(6)
-                .style(move |_, status| {
-                    let bg = match status {
-                        button::Status::Pressed => p.active_pill,
-                        button::Status::Hovered => p.hover,
-                        _ => Color::TRANSPARENT,
-                    };
-                    button::Style {
-                        background: Some(Background::Color(bg)),
-                        border: Border {
-                            radius: 7.0.into(),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    }
-                })
+                .style(ui_theme::icon_btn_style(p, false, false))
                 .on_press(Message::TogglePin(item.id));
-
-            let more_btn = button(icon(ui_icons::MORE, 14.0, p.text_secondary))
+            let more_btn = button(icon(ui_icons::MORE, 14.5, p.text_secondary))
                 .padding(6)
                 .style(ui_theme::icon_btn_style(p, false, false))
                 .on_press(Message::OpenContextMenu(item.id));
-
             row![pin_btn, more_btn]
                 .spacing(2)
                 .align_y(Alignment::Center)
                 .into()
+        } else if item.pinned {
+            container(icon(ui_icons::PIN_FILLED, 14.0, p.accent))
+                .padding(6)
+                .into()
         } else {
-            let mut passive = row![horizontal_space()]
-                .spacing(6)
-                .align_y(Alignment::Center);
-            if item.pinned {
-                passive = passive.push(icon(ui_icons::PIN_FILLED, 11.5, p.amber));
-            }
-            if idx < 9 {
-                passive = passive.push(
-                    ui_text(format!("^{}", idx + 1))
-                        .font(MONO_FONT)
-                        .size(ts.micro)
-                        .color(p.text_muted),
-                );
-            }
-            passive.into()
+            vertical_space().height(0).into()
         };
 
-        let right_slot = container(right_slot_content)
+        let right_slot = container(right_content)
             .width(Length::Fixed(ROW_RIGHT_SLOT_WIDTH))
             .align_x(iced::alignment::Horizontal::Right)
             .align_y(iced::alignment::Vertical::Center);
@@ -2681,47 +2744,118 @@ impl KlipIced {
                     .align_y(Alignment::Center)
                     .width(Length::Fill),
             )
-            .padding([6, 10])
+            .padding([10, 12])
             .width(Length::Fill)
             .style(ui_theme::clip_card_style(p, is_selected)),
         )
         .on_enter(Message::HoverRow(idx))
         .on_move(move |_| Message::HoverRow(idx))
+        .on_exit(Message::HoverExit(idx))
         .into()
     }
 
+    /// Minimalist Fluent 2 Bottom Navigation Bar: [☆ Favorites] | [🕒 History] ... [⚙ Settings]
     fn view_footer(&self) -> Element<'_, Message> {
         let p = self.palette;
         let ts = self.type_scale;
         let s = self.lang.strings();
-        let status_label = if self.settings.paused {
-            s.footer_paused.to_string()
-        } else {
-            i18n::format_clip_count(self.lang, self.total_count, self.search_ms)
-        };
-        container(
+        let is_pinned = self.active_filter == FilterId::Pinned;
+        let is_history = !is_pinned;
+
+        let fav_btn = button(
             row![
-                ui_text(status_label)
-                    .font(UI_FONT)
-                    .size(ts.micro)
-                    .line_height(ts.line_height)
-                    .color(if self.settings.paused {
-                        p.amber
+                icon(
+                    if is_pinned {
+                        ui_icons::STAR_FILLED
                     } else {
-                        p.text_muted
+                        ui_icons::STAR
+                    },
+                    14.5,
+                    if is_pinned {
+                        p.accent_text
+                    } else {
+                        p.text_secondary
+                    },
+                ),
+                ui_text(s.filter_pinned)
+                    .font(if is_pinned { UI_FONT_SEMIBOLD } else { UI_FONT })
+                    .size(ts.label)
+                    .line_height(ts.line_height)
+                    .color(if is_pinned {
+                        p.accent_text
+                    } else {
+                        p.text_secondary
                     })
                     .shaping(text::Shaping::Advanced),
-                horizontal_space(),
-                ui_text(s.footer_shortcuts)
-                    .font(UI_FONT)
-                    .size(ts.micro)
-                    .line_height(ts.line_height)
-                    .color(p.text_muted)
-                    .shaping(text::Shaping::Advanced),
             ]
+            .spacing(6)
             .align_y(Alignment::Center),
         )
-        .padding([7, 12])
+        .padding([6, 12])
+        .style(ui_theme::nav_tab_btn_style(p, is_pinned))
+        .on_press(Message::SelectFilter(FilterId::Pinned));
+
+        let v_divider = container(vertical_space().height(Length::Fixed(16.0)))
+            .width(Length::Fixed(1.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.border_hairline)),
+                ..Default::default()
+            });
+
+        let history_btn = button(
+            row![
+                icon(
+                    ui_icons::CLOCK,
+                    14.5,
+                    if is_history {
+                        p.accent_text
+                    } else {
+                        p.text_secondary
+                    },
+                ),
+                ui_text(s.filter_all)
+                    .font(if is_history { UI_FONT_SEMIBOLD } else { UI_FONT })
+                    .size(ts.label)
+                    .line_height(ts.line_height)
+                    .color(if is_history {
+                        p.accent_text
+                    } else {
+                        p.text_secondary
+                    })
+                    .shaping(text::Shaping::Advanced),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding([6, 12])
+        .style(ui_theme::nav_tab_btn_style(p, is_history))
+        .on_press(Message::SelectFilter(FilterId::All));
+
+        let settings_btn = button(icon(
+            ui_icons::SETTINGS,
+            16.5,
+            if self.settings_open {
+                p.accent_text
+            } else {
+                p.text_secondary
+            },
+        ))
+        .padding(7)
+        .style(ui_theme::icon_btn_style(p, self.settings_open, false))
+        .on_press(Message::OpenSettings);
+
+        container(
+            row![
+                fav_btn,
+                v_divider,
+                history_btn,
+                horizontal_space(),
+                settings_btn,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .padding([8, 14])
         .width(Length::Fill)
         .into()
     }
@@ -2732,12 +2866,8 @@ impl KlipIced {
         let ts = self.type_scale;
         let lang = self.lang;
         let s = lang.strings();
-        let preview_title: String = item
-            .preview_text
-            .chars()
-            .take(36)
-            .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
-            .collect();
+        let preview_title =
+            truncate_single_line(&format_clip_title(item, lang), 248.0, ts.label, false);
 
         let header = row![
             column![
@@ -2943,7 +3073,7 @@ impl KlipIced {
         if let (Some(w), Some(h)) = (item.image_width, item.image_height) {
             meta_parts.push(format!("{w}×{h}"));
         }
-        let meta = meta_parts.join(" · ");
+        let meta = truncate_single_line(&meta_parts.join(" · "), 248.0, ts.caption, false);
 
         // Header: Metadata + Pin + Close (Delete is spatially isolated in the footer bar!)
         let header = row![
@@ -3083,10 +3213,16 @@ impl KlipIced {
 
         if item.kind != ClipKind::Image {
             actions = actions.push(
-                button(ui_text(s.quicklook_plain).font(UI_FONT).size(ts.caption))
-                    .padding([6, 8])
-                    .style(ui_theme::action_btn_style(p, false, false))
-                    .on_press(Message::PasteClip(item.id, true)),
+                button(
+                    ui_text(s.quicklook_plain)
+                        .font(UI_FONT)
+                        .size(ts.caption)
+                        .line_height(ts.line_height)
+                        .shaping(text::Shaping::Advanced),
+                )
+                .padding([6, 8])
+                .style(ui_theme::action_btn_style(p, false, false))
+                .on_press(Message::PasteClip(item.id, true)),
             );
         }
 
@@ -3110,10 +3246,16 @@ impl KlipIced {
 
         if looks_like_json(item.text_content.as_deref()) {
             actions = actions.push(
-                button(ui_text(s.quicklook_json).font(UI_FONT).size(ts.caption))
-                    .padding([6, 8])
-                    .style(ui_theme::action_btn_style(p, false, false))
-                    .on_press(Message::TransformPaste(item.id, "format_json")),
+                button(
+                    ui_text(s.quicklook_json)
+                        .font(UI_FONT)
+                        .size(ts.caption)
+                        .line_height(ts.line_height)
+                        .shaping(text::Shaping::Advanced),
+                )
+                .padding([6, 8])
+                .style(ui_theme::action_btn_style(p, false, false))
+                .on_press(Message::TransformPaste(item.id, "format_json")),
             );
         }
 
@@ -4048,7 +4190,7 @@ fn compute_scroll_offset(items: &[ClipItem], selected_index: usize, ts: TypeScal
     }
     let idx = selected_index.min(items.len() - 1);
     let pitch = ts.row_height + ROW_LIST_SPACING;
-    let acc = 6.0_f32 + (idx as f32) * pitch; // 6px top list padding
+    let acc = 2.0_f32 + (idx as f32) * pitch; // 2px top list padding
     (acc - 160.0).max(0.0)
 }
 
@@ -4333,6 +4475,23 @@ mod tests {
     }
 
     #[test]
+    fn hover_state_transitions_handle_out_of_order_exit_and_bounds() {
+        let mut hovered = next_hover_on_enter(1, 5, false);
+        assert_eq!(hovered, Some(1));
+        // Out-of-order: enter row 2 before exit row 1 must not wipe row 2
+        hovered = next_hover_on_enter(2, 5, false);
+        assert_eq!(hovered, Some(2));
+        hovered = next_hover_on_exit(hovered, 1);
+        assert_eq!(hovered, Some(2));
+        // Matching exit clears hover
+        hovered = next_hover_on_exit(hovered, 2);
+        assert_eq!(hovered, None);
+        // Out-of-bounds or overlay-open returns None
+        assert_eq!(next_hover_on_enter(5, 5, false), None);
+        assert_eq!(next_hover_on_enter(0, 5, true), None);
+    }
+
+    #[test]
     fn stage2_spacebar_quicklook_does_not_pollute_empty_search() {
         assert!(should_ignore_query_space("", " ", false));
         assert!(should_ignore_query_space("abc", "abc ", true));
@@ -4571,6 +4730,7 @@ mod tests {
             "ปู่ย่า".to_string(),
             "ฤๅษี".to_string(),
             "น้ำแข็ง".to_string(),
+            i18n::TH.empty_clear_search_btn.to_string(),
             i18n::TH.menu_hint_default.to_string(),
             i18n::TH.menu_hint_quicklook.to_string(),
             i18n::TH.menu_hint_paste_rich.to_string(),

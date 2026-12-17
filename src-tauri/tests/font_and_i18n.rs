@@ -109,6 +109,49 @@ fn filter_bar_fits_inside_384px_window_across_all_locales_and_font_sizes() {
 }
 
 #[test]
+fn expandable_icon_filter_dock_fits_inside_384px_for_all_8_categories() {
+    let mut font_system = FontSystem::new();
+    // 384px window - 24px outer horizontal padding = 360px
+    const AVAILABLE_TRACK_PX: f32 = 360.0;
+    // 7 inactive icon buttons (28px each) + 7 gaps (4px each) = 224px
+    const INACTIVE_AND_GAPS_PX: f32 = 7.0 * 28.0 + 7.0 * 4.0;
+
+    for lang in [Lang::Th, Lang::En] {
+        let s = lang.strings();
+        let labels = [
+            s.filter_all,
+            s.filter_pinned,
+            s.filter_text,
+            s.filter_image,
+            s.kind_code,
+            s.kind_link,
+            s.kind_color,
+            s.kind_file,
+        ];
+        for choice in FontSizeChoice::ALL {
+            let ts = TypeScale::from_choice(*choice);
+            for label in labels {
+                let (text_w, _, notdef) = measure_text_width(
+                    &mut font_system,
+                    label,
+                    ts.caption,
+                    ts.line_height,
+                    Weight::BOLD,
+                );
+                assert_eq!(notdef, 0, "notdef glyph in filter dock label '{label}'");
+                // Active pill = 18px horizontal padding + 13px icon + 5px spacing + text_w
+                let active_pill_w = 18.0 + 13.0 + 5.0 + text_w;
+                let total_w = INACTIVE_AND_GAPS_PX + active_pill_w;
+                assert!(
+                    total_w <= AVAILABLE_TRACK_PX,
+                    "Expandable icon dock overflow for {lang:?}/{choice:?} '{label}': {total_w:.1}px > {AVAILABLE_TRACK_PX:.1}px"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn rfc4647_locale_lookup_and_system_language_resolution() {
     assert_eq!(resolve_locale_from_tags(&["th-TH", "en-US"]), Lang::Th);
     assert_eq!(resolve_locale_from_tags(&["en-US", "th-TH"]), Lang::En);

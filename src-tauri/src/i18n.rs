@@ -125,6 +125,7 @@ pub struct Strings {
     pub empty_pinned_desc: &'static str,
     pub empty_search_title: &'static str,
     pub empty_search_desc: &'static str,
+    pub empty_clear_search_btn: &'static str,
     pub empty_history_title: &'static str,
     pub empty_history_desc: &'static str,
 
@@ -288,6 +289,7 @@ pub const TH: Strings = Strings {
     empty_pinned_desc: "เลื่อนเมาส์ไปที่รายการ แล้วกดไอคอนหมุดเพื่อเก็บไว้ใช้บ่อย",
     empty_search_title: "ไม่พบรายการที่ตรงกัน",
     empty_search_desc: "ลองเปลี่ยนคำค้นหาหรือสลับตัวกรอง",
+    empty_clear_search_btn: "ล้างคำค้นหา",
     empty_history_title: "ยังไม่มีประวัติคลิปบอร์ด",
     empty_history_desc: "กด Ctrl+C จากแอปใดก็ได้ รายการจะปรากฏที่นี่ทันที",
 
@@ -444,6 +446,7 @@ pub const EN: Strings = Strings {
     empty_pinned_desc: "Hover an item and click the pin icon to keep it handy",
     empty_search_title: "No matching items",
     empty_search_desc: "Try a different query or switch filters",
+    empty_clear_search_btn: "Clear search",
     empty_history_title: "Clipboard history is empty",
     empty_history_desc: "Press Ctrl+C in any app and items will appear here",
 
