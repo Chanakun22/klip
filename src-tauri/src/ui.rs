@@ -5,7 +5,11 @@ use std::time::{Duration, Instant};
 
 use iced::futures::channel::{mpsc as futures_mpsc, oneshot};
 use iced::futures::{SinkExt, StreamExt};
-use iced::keyboard::{self, key::Named, Key, Modifiers};
+use iced::keyboard::{
+    self,
+    key::{Code as KeyCode, Named, Physical},
+    Key, Modifiers,
+};
 use iced::widget::{
     button, column, container, horizontal_space, image as iced_image, mouse_area, pick_list,
     rich_text, row, scrollable, span, stack, text, text_input, toggler, vertical_space,
@@ -702,7 +706,7 @@ pub enum Message {
     SaveSettings,
     CheckForUpdates,
     InstallUpdate,
-    ImageDecoded(String, Option<iced_image::Handle>),
+    ImageDecoded(u64, String, Option<iced_image::Handle>),
     ClearToast(u64),
     Noop,
 }
@@ -765,6 +769,7 @@ pub struct KlipIced {
     image_lru: VecDeque<String>,
     image_pending: HashSet<String>,
     image_failed: HashSet<String>,
+    image_cache_gen: u64,
     update_state: UpdateState,
 }
 
@@ -837,6 +842,7 @@ impl KlipIced {
             image_lru: VecDeque::new(),
             image_pending: HashSet::new(),
             image_failed: HashSet::new(),
+            image_cache_gen: 0,
             update_state: UpdateState::Idle,
         };
 
@@ -929,17 +935,19 @@ impl KlipIced {
             return Task::none();
         }
         self.image_pending.insert(key.clone());
+        let gen = self.image_cache_gen;
         let p = path.to_string();
         Task::perform(
             async move {
                 let handle = decode_image_handle(&p, max_dim);
                 (key, handle)
             },
-            |(k, h)| Message::ImageDecoded(k, h),
+            move |(k, h)| Message::ImageDecoded(gen, k, h),
         )
     }
 
     fn clear_image_cache(&mut self) {
+        self.image_cache_gen = self.image_cache_gen.wrapping_add(1);
         self.image_cache.clear();
         self.image_lru.clear();
         self.image_pending.clear();
@@ -1150,6 +1158,7 @@ impl KlipIced {
                 if self.hwnd != 0 && self.query.is_empty() {
                     win32_overlay::demote_to_noactivate(HWND(self.hwnd as *mut _));
                 }
+                return self.refresh_list(None);
             }
             EscapeAction::ClearQuery => {
                 self.query.clear();
@@ -1347,7 +1356,10 @@ impl KlipIced {
             let tx_wake = self.ui_tx.clone();
             win32_overlay::set_ui_wake_callback(Arc::new(move || {
                 let h = HWND(hwnd_isize as *mut _);
-                while let Some(cmd) = { q.lock().pop_front() } {
+                loop {
+                    let Some(cmd) = q.lock().pop_front() else {
+                        break;
+                    };
                     match cmd {
                         MainWinCmd::Toggle(triggered_at) => {
                             if win32_overlay::is_visible() {
@@ -1529,6 +1541,8 @@ impl KlipIced {
                     self.arm_hover_guard(140);
                     self.settings = self.rt.settings.read().clone();
                     self.palette = Palette::for_theme(&self.settings.theme);
+                    self.lang = i18n::resolve_lang(&self.settings.language);
+                    self.type_scale = TypeScale::for_setting(&self.settings.font_size);
                     let list_task = self.refresh_list(None);
                     self.refresh_metrics();
                     let scroll_top = scrollable::scroll_to(
@@ -1543,6 +1557,9 @@ impl KlipIced {
                     self.quicklook_item = None;
                     self.settings_open = false;
                     self.confirm_clear_until = None;
+                    self.palette = Palette::for_theme(&self.settings.theme);
+                    self.lang = i18n::resolve_lang(&self.settings.language);
+                    self.type_scale = TypeScale::for_setting(&self.settings.font_size);
                     self.clear_image_cache();
                     Task::none()
                 }
@@ -1609,8 +1626,10 @@ impl KlipIced {
                     }
                     Err(err) => {
                         self.update_state = UpdateState::Idle;
-                        self.error = Some(format!("{}: {err}", self.lang.strings().update_failed_prefix));
-                        Task::none()
+                        self.set_toast(format!(
+                            "{}: {err}",
+                            self.lang.strings().update_failed_prefix
+                        ))
                     }
                 },
                 UiEvent::UpdateInstallFailed(err) => {
@@ -1619,8 +1638,10 @@ impl KlipIced {
                     } else {
                         self.update_state = UpdateState::Idle;
                     }
-                    self.error = Some(format!("{}: {err}", self.lang.strings().update_failed_prefix));
-                    Task::none()
+                    self.set_toast(format!(
+                        "{}: {err}",
+                        self.lang.strings().update_failed_prefix
+                    ))
                 }
                 UiEvent::Quit => {
                     self.finalize_pending_undo();
@@ -1637,6 +1658,7 @@ impl KlipIced {
             }
             Message::IcedEvent(Event::Keyboard(keyboard::Event::KeyPressed {
                 key,
+                physical_key,
                 modifiers,
                 ..
             })) => {
@@ -1678,17 +1700,42 @@ impl KlipIced {
                     {
                         Some(OverlayKey::Delete { shift })
                     }
-                    Key::Character(ref c) if ctrl => match c.to_ascii_lowercase().as_str() {
-                        "f" => Some(OverlayKey::CtrlF),
-                        "p" => Some(OverlayKey::CtrlP),
-                        "z" if self.pending_undo.is_some() && self.query.is_empty() => {
+                    _ if ctrl => match physical_key {
+                        Physical::Code(KeyCode::KeyF) => Some(OverlayKey::CtrlF),
+                        Physical::Code(KeyCode::KeyP) => Some(OverlayKey::CtrlP),
+                        Physical::Code(KeyCode::KeyZ)
+                            if self.pending_undo.is_some() && self.query.is_empty() =>
+                        {
                             Some(OverlayKey::CtrlZ)
                         }
-                        "," => Some(OverlayKey::CtrlComma),
-                        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => c
-                            .parse::<u8>()
-                            .ok()
-                            .map(|digit| OverlayKey::CtrlDigit { digit, shift }),
+                        Physical::Code(KeyCode::Comma) => Some(OverlayKey::CtrlComma),
+                        Physical::Code(KeyCode::Digit1) => {
+                            Some(OverlayKey::CtrlDigit { digit: 1, shift })
+                        }
+                        Physical::Code(KeyCode::Digit2) => {
+                            Some(OverlayKey::CtrlDigit { digit: 2, shift })
+                        }
+                        Physical::Code(KeyCode::Digit3) => {
+                            Some(OverlayKey::CtrlDigit { digit: 3, shift })
+                        }
+                        Physical::Code(KeyCode::Digit4) => {
+                            Some(OverlayKey::CtrlDigit { digit: 4, shift })
+                        }
+                        Physical::Code(KeyCode::Digit5) => {
+                            Some(OverlayKey::CtrlDigit { digit: 5, shift })
+                        }
+                        Physical::Code(KeyCode::Digit6) => {
+                            Some(OverlayKey::CtrlDigit { digit: 6, shift })
+                        }
+                        Physical::Code(KeyCode::Digit7) => {
+                            Some(OverlayKey::CtrlDigit { digit: 7, shift })
+                        }
+                        Physical::Code(KeyCode::Digit8) => {
+                            Some(OverlayKey::CtrlDigit { digit: 8, shift })
+                        }
+                        Physical::Code(KeyCode::Digit9) => {
+                            Some(OverlayKey::CtrlDigit { digit: 9, shift })
+                        }
                         _ => None,
                     },
                     _ => None,
@@ -2193,12 +2240,17 @@ impl KlipIced {
                     });
                 Task::none()
             }
-            Message::ImageDecoded(key, handle) => {
+            Message::ImageDecoded(gen, key, handle) => {
+                if gen != self.image_cache_gen {
+                    return Task::none();
+                }
                 self.image_pending.remove(&key);
                 match handle {
                     Some(h) => {
-                        self.image_cache.insert(key.clone(), h);
-                        self.image_lru.push_back(key);
+                        let inserted_new = self.image_cache.insert(key.clone(), h).is_none();
+                        if inserted_new {
+                            self.image_lru.push_back(key);
+                        }
                         while self.image_cache.len() > MAX_IMAGE_CACHE {
                             if let Some(old) = self.image_lru.pop_front() {
                                 self.image_cache.remove(&old);
@@ -3271,7 +3323,14 @@ impl KlipIced {
             .into()
         } else if let Some(path) = preview_image_path(item) {
             let key = format!("720:{path}");
-            if let Some(handle) = self.image_cache.get(&key) {
+            let thumb_fallback = if self.image_failed.contains(&key) {
+                item.thumb_path
+                    .as_deref()
+                    .and_then(|tp| self.image_cache.get(&format!("96:{tp}")))
+            } else {
+                None
+            };
+            if let Some(handle) = self.image_cache.get(&key).or(thumb_fallback) {
                 container(
                     iced_image(handle.clone())
                         .width(Length::Fill)
@@ -3279,6 +3338,19 @@ impl KlipIced {
                 )
                 .width(Length::Fill)
                 .center_x(Length::Fill)
+                .into()
+            } else if self.image_failed.contains(&key) {
+                let fallback_text = item.text_content.as_deref().unwrap_or(&item.preview_text);
+                container(
+                    ui_text(fallback_text)
+                        .font(UI_FONT)
+                        .size(ts.label)
+                        .line_height(ts.line_height)
+                        .color(p.text_muted)
+                        .shaping(text::Shaping::Advanced),
+                )
+                .padding(14)
+                .width(Length::Fill)
                 .into()
             } else {
                 container(
@@ -4602,6 +4674,9 @@ fn looks_like_json(text: Option<&str>) -> bool {
 fn parse_css_color(raw: &str) -> Option<Color> {
     let trimmed = raw.trim();
     if let Some(hex) = trimmed.strip_prefix('#') {
+        if !hex.is_ascii() {
+            return None;
+        }
         return match hex.len() {
             6 => {
                 let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
@@ -4890,6 +4965,9 @@ mod tests {
         let c4 = parse_css_color("rgba(10, 20, 30, 0.5)").unwrap();
         assert!((c4.a - 0.5).abs() < 1e-3);
         assert!(parse_css_color("not-a-color").is_none());
+        // Must not panic on UTF-8 char boundaries when `#` is followed by multi-byte non-ASCII text
+        assert!(parse_css_color("#ก").is_none());
+        assert!(parse_css_color("#กข").is_none());
     }
 
     #[test]
