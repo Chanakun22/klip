@@ -886,21 +886,7 @@ impl Storage {
             dyn_params.push(col.to_string().into());
             sql.push_str(&format!(" AND c.collection = ?{}", dyn_params.len()));
         }
-        dyn_params.push((limit as i64).into());
-        sql.push_str(&format!(
-            " ORDER BY c.pinned DESC, c.updated_at DESC LIMIT ?{}",
-            dyn_params.len()
-        ));
-
-        let mut stmt = conn
-            .prepare(&sql)
-            .map_err(|e| format!("FTS5 prepare failed: {e}"))?;
-
-        let rows = stmt
-            .query_map(rusqlite::params_from_iter(dyn_params.iter()), row_to_clip)
-            .map_err(|e| format!("FTS5 query failed: {e}"))?;
-
-        Ok(rows.filter_map(Result::ok).collect())
+        Self::query_clips_ordered(conn, sql, dyn_params, limit, "c.", "FTS5")
     }
 
     #[allow(dead_code)]
@@ -942,19 +928,30 @@ impl Storage {
             sql.push_str(" WHERE ");
             sql.push_str(&clauses.join(" AND "));
         }
+        Self::query_clips_ordered(conn, sql, dyn_params, limit, "", "list")
+    }
+
+    fn query_clips_ordered(
+        conn: &Connection,
+        mut sql: String,
+        mut dyn_params: Vec<rusqlite::types::Value>,
+        limit: usize,
+        col_prefix: &str,
+        label: &str,
+    ) -> Result<Vec<ClipItem>, String> {
         dyn_params.push((limit as i64).into());
         sql.push_str(&format!(
-            " ORDER BY pinned DESC, updated_at DESC LIMIT ?{}",
+            " ORDER BY {col_prefix}pinned DESC, {col_prefix}updated_at DESC LIMIT ?{}",
             dyn_params.len()
         ));
 
         let mut stmt = conn
             .prepare(&sql)
-            .map_err(|e| format!("list prepare failed: {e}"))?;
+            .map_err(|e| format!("{label} prepare failed: {e}"))?;
 
         let rows = stmt
             .query_map(rusqlite::params_from_iter(dyn_params.iter()), row_to_clip)
-            .map_err(|e| format!("list query failed: {e}"))?;
+            .map_err(|e| format!("{label} query failed: {e}"))?;
 
         Ok(rows.filter_map(Result::ok).collect())
     }
