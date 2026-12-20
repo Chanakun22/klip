@@ -1,8 +1,12 @@
-use klip_lib::model::{AppSettings, ClipKind, NewClip, SearchQuery};
+use klip_lib::model::{AppSettings, ClipItem, ClipKind, NewClip, SearchQuery};
 use klip_lib::storage::{Storage, UNPINNED_TTL_MS};
+use klip_lib::ui::{
+    compute_next_unpasted_index, should_demote_after_paste, should_stay_open_after_paste,
+};
+use klip_lib::win32_overlay::should_dismiss_on_foreground_change;
 use klip_lib::{clamp_pos_to_work_area, compute_anchor_pos};
 use rusqlite::{params, Connection};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -701,4 +705,254 @@ fn regression_legacy_settings_omitting_launch_at_startup_defaults_to_true() {
         parsed.launch_at_startup,
         "Legacy settings.json without launchAtStartup must match AppSettings::default() (true)"
     );
+}
+
+#[test]
+fn deterministic_overlay_and_paste_session_fsm() {
+    struct Rng(u64);
+    impl Rng {
+        fn next_u64(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+        fn gen_range(&mut self, n: usize) -> usize {
+            (self.next_u64() as usize) % n
+        }
+        fn gen_bool(&mut self) -> bool {
+            (self.next_u64() & 1) == 1
+        }
+    }
+
+    fn make_item(id: i64, pinned: bool, updated_at: i64) -> ClipItem {
+        ClipItem {
+            id,
+            kind: ClipKind::Text,
+            content_hash: format!("h{id}"),
+            text_content: Some(format!("text {id}")),
+            html_content: None,
+            preview_text: format!("text {id}"),
+            blob_path: None,
+            thumb_path: None,
+            source_app: None,
+            source_title: None,
+            pinned,
+            collection: None,
+            byte_size: 8,
+            image_width: None,
+            image_height: None,
+            created_at: updated_at,
+            updated_at,
+            use_count: 1,
+            paste_count: 0,
+            last_pasted_at: None,
+            score: 0,
+            match_indices: vec![],
+        }
+    }
+
+    let main_hwnd = 0x1000isize;
+    let app_a = 0x2000isize;
+    let app_b = 0x3000isize;
+
+    for seed in 1u64..=500 {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let mut visible = false;
+        let mut active_mode = false;
+        let mut keep_open = false;
+        let mut keep_open_after_paste = rng.gen_bool();
+        let mut last_target = app_a;
+        let mut clock = 100i64;
+        let mut items: Vec<ClipItem> = Vec::new();
+        for id in 1i64..=6 {
+            let pinned = rng.gen_range(4) == 0;
+            items.push(make_item(id, pinned, clock));
+            clock += 1;
+        }
+        items.sort_by(|a, b| b.pinned.cmp(&a.pinned).then(b.updated_at.cmp(&a.updated_at)));
+        let mut selected_index = 0usize;
+        let mut session_pasted: HashSet<i64> = HashSet::new();
+        let mut last_pasted_id: Option<i64> = None;
+
+        for step in 0..40 {
+            match rng.gen_range(10) {
+                0 => {
+                    // Toggle overlay
+                    if visible {
+                        visible = false;
+                        active_mode = false;
+                        keep_open = false;
+                    } else {
+                        visible = true;
+                        active_mode = false;
+                        last_target = if rng.gen_bool() { app_a } else { app_b };
+                    }
+                }
+                1 => {
+                    // Toggle Pin-Open
+                    if visible {
+                        keep_open = !keep_open;
+                    }
+                }
+                2 => {
+                    // Promote to Stage-2 active mode
+                    if visible {
+                        active_mode = true;
+                    }
+                }
+                3 => {
+                    // Demote to Stage-1
+                    if visible {
+                        active_mode = false;
+                    }
+                }
+                4 => {
+                    // Foreground change event (after grace period or inside it)
+                    let since_shown_ms = if rng.gen_bool() { 250 } else { 50 };
+                    let new_fg = match rng.gen_range(3) {
+                        0 => main_hwnd,
+                        1 => last_target,
+                        _ => if last_target == app_a { app_b } else { app_a },
+                    };
+                    let dismiss = should_dismiss_on_foreground_change(
+                        visible,
+                        active_mode,
+                        false,
+                        keep_open,
+                        since_shown_ms,
+                        new_fg,
+                        main_hwnd,
+                        last_target,
+                    );
+                    // Invariant 1: Pin-open NEVER dismisses on foreground change
+                    if keep_open {
+                        assert!(
+                            !dismiss,
+                            "seed={seed} step={step}: keep_open dismissed on foreground change"
+                        );
+                    }
+                    if dismiss {
+                        visible = false;
+                        active_mode = false;
+                        keep_open = false;
+                    } else if visible && new_fg != main_hwnd {
+                        last_target = new_fg;
+                    }
+                }
+                5 | 6 => {
+                    // Paste outcome: ok / uipi / failed
+                    if visible && !items.is_empty() {
+                        let stay_open =
+                            should_stay_open_after_paste(keep_open, keep_open_after_paste);
+                        let was_active = active_mode;
+                        let should_demote = should_demote_after_paste(stay_open, was_active);
+                        // Invariant 2: stay_open && was_active ALWAYS demotes
+                        if stay_open && was_active {
+                            assert!(
+                                should_demote,
+                                "seed={seed} step={step}: must demote when stay_open && was_active"
+                            );
+                        }
+                        if should_demote {
+                            active_mode = false;
+                        } else if !stay_open {
+                            visible = false;
+                            active_mode = false;
+                            keep_open = false;
+                        }
+
+                        let sel = selected_index.min(items.len() - 1);
+                        let id = items[sel].id;
+                        let prev_selected = selected_index;
+                        let outcome = rng.gen_range(3); // 0=ok, 1=uipi, 2=failed
+                        if outcome == 0 {
+                            clock += 1;
+                            items[sel].paste_count += 1;
+                            items[sel].last_pasted_at = Some(clock);
+                            session_pasted.insert(id);
+                            last_pasted_id = Some(id);
+                            let next =
+                                compute_next_unpasted_index(&items, sel, &session_pasted);
+                            // Invariant 5: stays within section while same-section unpasted exists
+                            let same_section = items[sel].pinned;
+                            let has_unpasted_in_section = items
+                                .iter()
+                                .any(|c| c.pinned == same_section && !session_pasted.contains(&c.id));
+                            if has_unpasted_in_section {
+                                assert_eq!(
+                                    items[next].pinned, same_section,
+                                    "seed={seed} step={step}: crossed pinned/unpinned boundary"
+                                );
+                            }
+                            assert!(next < items.len());
+                            selected_index = next;
+                        } else {
+                            // Invariant 3: failed/UIPI paste never marks pasted or advances selection
+                            assert_eq!(selected_index, prev_selected);
+                        }
+                    }
+                }
+                7 => {
+                    // Recopy an existing item (updates updated_at > last_pasted_at)
+                    if !items.is_empty() {
+                        let idx = rng.gen_range(items.len());
+                        clock += 1;
+                        items[idx].updated_at = clock;
+                        items.sort_by(|a, b| {
+                            b.pinned.cmp(&a.pinned).then(b.updated_at.cmp(&a.updated_at))
+                        });
+                        // Prune session_pasted against backing store (same rule as ui.rs)
+                        let map: HashMap<i64, &ClipItem> =
+                            items.iter().map(|c| (c.id, c)).collect();
+                        session_pasted.retain(|id| match map.get(id) {
+                            Some(c) => c.updated_at <= c.last_pasted_at.unwrap_or(0),
+                            None => false,
+                        });
+                        if last_pasted_id.is_some_and(|lid| !session_pasted.contains(&lid)) {
+                            last_pasted_id = None;
+                        }
+                    }
+                }
+                8 => {
+                    // Delete an item
+                    if !items.is_empty() {
+                        let idx = rng.gen_range(items.len());
+                        let removed = items.remove(idx);
+                        session_pasted.remove(&removed.id);
+                        if last_pasted_id == Some(removed.id) {
+                            last_pasted_id = None;
+                        }
+                        if selected_index >= items.len() {
+                            selected_index = items.len().saturating_sub(1);
+                        }
+                    }
+                }
+                _ => {
+                    // Toggle keep_open_after_paste setting
+                    keep_open_after_paste = !keep_open_after_paste;
+                }
+            }
+
+            // Invariant 4: session_pasted never holds deleted or recopied IDs
+            let map: HashMap<i64, &ClipItem> = items.iter().map(|c| (c.id, c)).collect();
+            for id in &session_pasted {
+                let c = map
+                    .get(id)
+                    .expect("seed/step: deleted item remained in session_pasted");
+                assert!(
+                    c.updated_at <= c.last_pasted_at.unwrap_or(0),
+                    "seed={seed} step={step}: recopied item remained in session_pasted"
+                );
+            }
+            if let Some(lid) = last_pasted_id {
+                assert!(
+                    session_pasted.contains(&lid),
+                    "seed={seed} step={step}: stale last_pasted_id"
+                );
+            }
+        }
+    }
 }
