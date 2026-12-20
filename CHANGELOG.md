@@ -5,6 +5,21 @@ All notable changes to **Klip** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.0] - 2026-12-21
+
+### Added
+- **Search-First "Quiet Utility" Overlay Redesign**: Merged top search bar with clear button, inline overflow menu (`⋯`) grouping low-frequency window controls (`Keep open`, `Pause/Resume`, `Settings`, `Check/Install update`), compact filter strip (`History` / `Pinned` + inline type picker for `All / Text / Image / Code / Link / Color / File`), and conditional active status chips (`Keep open`, `Paused`) shown only when enabled.
+- **4-Tab Segmented Settings**: Reorganized Settings into `General`, `Display`, `Privacy`, and `Data` tabs with zero endless scrolling while keeping every existing control intact.
+- **Cursor-Anchored Placement & Paste Tracking**: Added `compute_cursor_pos` window placement mode (`cursor`) with screen-edge flip and work-area clamping, persisted `paste_count` / `last_pasted_at` schema columns (idempotent migration), defaulted `keep_open_after_paste` to `true`, and added a live Windows E2E test harness (`tests/live_windows_e2e.rs`).
+
+### Changed
+- **Higher Row Density & Modern Minimal Palette**: Reduced row height from `60px` to `52px` (`2px` spacing) with borderless unselected rows so 7–8 clips fit cleanly above the fold, refined Light/Dark WCAG AA palette (`light.success` raised for stronger contrast) while preserving `tiny-skia` zero-shadow safety.
+- **Ephemeral Paste Session Lifecycle**: `session_pasted` (`Pasted` / `Next` badges) now resets automatically on a genuine external clipboard copy (`SELF_PASTE_SEQ`-filtered) or after 60 seconds of inactivity while hidden (sliding window on rapid `Win+V` toggles).
+
+### Fixed
+- **Hover-Only Spacebar Quick Look**: `Space` now opens Quick Look only when hovering a clip row (or from an open Context Menu / closing an open Quick Look), and the Stage-1 Win32 keyboard hook no longer swallows `Space` in other apps when not hovering a row.
+- **Space-Free `windres` Staging**: Updated `src-tauri/build.rs` to stage `icon.ico` into `%TEMP%\klip-winres` so GNU `windres` works reliably when workspace paths contain spaces.
+
 ## [2.2.1] - 2026-12-18
 
 ### Fixed
