@@ -108,6 +108,9 @@ pub struct Strings {
     pub filter_text: &'static str,
     pub filter_image: &'static str,
     pub filter_more: &'static str,
+    pub filter_type_all: &'static str,
+    pub chip_keep_open: &'static str,
+    pub chip_paused: &'static str,
     pub kind_code: &'static str,
     pub kind_link: &'static str,
     pub kind_color: &'static str,
@@ -142,6 +145,8 @@ pub struct Strings {
     pub menu_strip_utm: &'static str,
     pub menu_pin: &'static str,
     pub menu_unpin: &'static str,
+    pub menu_unmark_pasted: &'static str,
+    pub menu_settings: &'static str,
     pub menu_delete: &'static str,
     pub menu_hint_default: &'static str,
     pub menu_hint_quicklook: &'static str,
@@ -154,6 +159,7 @@ pub struct Strings {
     pub menu_hint_strip_utm: &'static str,
     pub menu_hint_pin: &'static str,
     pub menu_hint_unpin: &'static str,
+    pub menu_hint_unmark_pasted: &'static str,
     pub menu_hint_delete: &'static str,
 
     // QuickLook
@@ -174,6 +180,10 @@ pub struct Strings {
     pub settings_group_appearance: &'static str,
     pub settings_group_privacy: &'static str,
     pub settings_group_data: &'static str,
+    pub settings_tab_general: &'static str,
+    pub settings_tab_appearance: &'static str,
+    pub settings_tab_privacy: &'static str,
+    pub settings_tab_data: &'static str,
 
     pub setting_pause_title: &'static str,
     pub setting_pause_hint: &'static str,
@@ -183,6 +193,8 @@ pub struct Strings {
     pub setting_win_v_hint: &'static str,
     pub setting_plain_default_title: &'static str,
     pub setting_plain_default_hint: &'static str,
+    pub setting_keep_open_after_paste_title: &'static str,
+    pub setting_keep_open_after_paste_hint: &'static str,
 
     pub setting_language_title: &'static str,
     pub setting_language_hint: &'static str,
@@ -231,6 +243,16 @@ pub struct Strings {
 
     pub pos_fixed: &'static str,
     pub pos_free: &'static str,
+    pub pos_cursor: &'static str,
+    pub tip_keep_open: &'static str,
+    pub tip_unpin_window: &'static str,
+    pub tip_pause: &'static str,
+    pub tip_resume: &'static str,
+    pub tip_close: &'static str,
+    pub tip_settings: &'static str,
+    pub tip_pin_item: &'static str,
+    pub tip_unpin_item: &'static str,
+    pub tip_more_actions: &'static str,
 
     pub anchor_bottom_right: &'static str,
     pub anchor_top_right: &'static str,
@@ -258,6 +280,11 @@ pub struct Strings {
     pub toast_reset_pos: &'static str,
     pub toast_clear_failed: &'static str,
     pub toast_settings_saved: &'static str,
+    pub toast_uipi_blocked: &'static str,
+    pub toast_paste_failed: &'static str,
+    pub badge_pasted: &'static str,
+    pub badge_next: &'static str,
+    pub session_reset_btn: &'static str,
 
     // System Tray
     pub tray_open: &'static str,
@@ -281,6 +308,9 @@ pub const TH: Strings = Strings {
     filter_text: "ข้อความ",
     filter_image: "รูปภาพ",
     filter_more: "อื่นๆ",
+    filter_type_all: "ทุกประเภท",
+    chip_keep_open: "เปิดค้าง",
+    chip_paused: "พักจับ",
     kind_code: "โค้ด",
     kind_link: "ลิงก์",
     kind_color: "สี",
@@ -311,6 +341,8 @@ pub const TH: Strings = Strings {
     menu_strip_utm: "ล้างพารามิเตอร์ UTM แล้ววาง",
     menu_pin: "ปักหมุดรายการนี้",
     menu_unpin: "ถอดหมุดรายการนี้",
+    menu_unmark_pasted: "ทำเครื่องหมายว่ายังไม่ได้วาง",
+    menu_settings: "ตั้งค่า Klip",
     menu_delete: "ลบรายการนี้",
     menu_hint_default: "ชี้ที่คำสั่งเพื่อดูคำอธิบาย · Esc ปิด",
     menu_hint_quicklook: "เปิดดูเนื้อหาทั้งหมดก่อนตัดสินใจวาง",
@@ -323,6 +355,7 @@ pub const TH: Strings = Strings {
     menu_hint_strip_utm: "ลบค่าติดตาม (?utm_*) ออกจากลิงก์แล้ววางทันที",
     menu_hint_pin: "ตรึงไว้ด้านบนและไม่ถูกลบอัตโนมัติตามเวลา",
     menu_hint_unpin: "ปลดการตรึง กลับเข้าคิวประวัติตามปกติ",
+    menu_hint_unmark_pasted: "ล้างเครื่องหมายวางแล้วของรายการนี้",
     menu_hint_delete: "ลบออกจากประวัติ (กด Ctrl+Z เพื่อเลิกทำได้)",
 
     quicklook_loading_image: "กำลังโหลดรูปภาพ...",
@@ -341,6 +374,10 @@ pub const TH: Strings = Strings {
     settings_group_appearance: "หน้าตาและหน้าต่าง",
     settings_group_privacy: "ประวัติและความเป็นส่วนตัว",
     settings_group_data: "การจัดการข้อมูล",
+    settings_tab_general: "ทั่วไป",
+    settings_tab_appearance: "หน้าตา",
+    settings_tab_privacy: "ส่วนตัว",
+    settings_tab_data: "ข้อมูล",
 
     setting_pause_title: "พักการบันทึกคลิปบอร์ดชั่วคราว",
     setting_pause_hint: "หยุดเก็บรายการใหม่ชั่วคราวโดยไม่ปิดแอป",
@@ -350,6 +387,8 @@ pub const TH: Strings = Strings {
     setting_win_v_hint: "มี Alt+V เป็นคีย์สำรอง",
     setting_plain_default_title: "วางแบบข้อความล้วนเป็นค่าเริ่มต้น",
     setting_plain_default_hint: "ตัดฟอร์แมตและสีพื้นหลังออกอัตโนมัติ",
+    setting_keep_open_after_paste_title: "เปิดค้างไว้หลังวางข้อความ",
+    setting_keep_open_after_paste_hint: "ไม่พับหน้าต่าง Klip อัตโนมัติหลังวาง (กด Esc หรือคลิกนอกกรอบเพื่อปิด)",
 
     setting_language_title: "ภาษา",
     setting_language_hint: "ค่าเริ่มต้นตามภาษาของระบบ Windows",
@@ -397,6 +436,16 @@ pub const TH: Strings = Strings {
 
     pos_fixed: "ล็อกตำแหน่ง (Fixed)",
     pos_free: "เคลื่อนย้ายอิสระ (Free)",
+    pos_cursor: "ใกล้เมาส์ (Cursor)",
+    tip_keep_open: "ปักหมุดเปิดหน้าต่างค้าง",
+    tip_unpin_window: "ยกเลิกปักหมุดหน้าต่าง",
+    tip_pause: "พักการจับคลิปบอร์ด",
+    tip_resume: "เปิดการจับคลิปบอร์ดต่อ",
+    tip_close: "ปิด (Esc)",
+    tip_settings: "ตั้งค่า (Ctrl+,)",
+    tip_pin_item: "ปักหมุด (Ctrl+P)",
+    tip_unpin_item: "ถอดหมุด (Ctrl+P)",
+    tip_more_actions: "ตัวเลือกเพิ่มเติม",
 
     anchor_bottom_right: "มุมขวาล่าง",
     anchor_top_right: "มุมขวาบน",
@@ -423,6 +472,11 @@ pub const TH: Strings = Strings {
     toast_reset_pos: "รีเซ็ตตำแหน่งหน้าต่างแล้ว",
     toast_clear_failed: "ล้างประวัติไม่สำเร็จ",
     toast_settings_saved: "บันทึกการตั้งค่าแล้ว",
+    toast_uipi_blocked: "แอปสิทธิ์แอดมินบล็อกการวาง — ยังไม่ขยับลำดับ",
+    toast_paste_failed: "วางไม่สำเร็จ — คัดลอกลงคลิปบอร์ดแล้ว กรุณากด Ctrl+V เอง",
+    badge_pasted: "วางแล้ว",
+    badge_next: "ถัดไป",
+    session_reset_btn: "ล้างสถานะ",
 
     tray_open: "เปิด Klip (Win+V / Alt+V)",
     tray_settings: "ตั้งค่า...",
@@ -444,6 +498,9 @@ pub const EN: Strings = Strings {
     filter_text: "Text",
     filter_image: "Images",
     filter_more: "More",
+    filter_type_all: "All types",
+    chip_keep_open: "Keep open",
+    chip_paused: "Paused",
     kind_code: "Code",
     kind_link: "Links",
     kind_color: "Colors",
@@ -474,6 +531,8 @@ pub const EN: Strings = Strings {
     menu_strip_utm: "Strip UTM Params & Paste",
     menu_pin: "Pin This Item",
     menu_unpin: "Unpin This Item",
+    menu_unmark_pasted: "Mark as unpasted",
+    menu_settings: "Klip Settings",
     menu_delete: "Delete Item",
     menu_hint_default: "Hover an action for details · Esc to close",
     menu_hint_quicklook: "Inspect full content before pasting",
@@ -486,6 +545,7 @@ pub const EN: Strings = Strings {
     menu_hint_strip_utm: "Remove tracking params (?utm_*) and paste",
     menu_hint_pin: "Keep at top and exclude from auto-expiry",
     menu_hint_unpin: "Unpin and return to normal history queue",
+    menu_hint_unmark_pasted: "Clear pasted checkmark for this item",
     menu_hint_delete: "Remove from history (press Ctrl+Z to undo)",
 
     quicklook_loading_image: "Loading image...",
@@ -504,6 +564,10 @@ pub const EN: Strings = Strings {
     settings_group_appearance: "Appearance & Window",
     settings_group_privacy: "History & Privacy",
     settings_group_data: "Data Management",
+    settings_tab_general: "General",
+    settings_tab_appearance: "Display",
+    settings_tab_privacy: "Privacy",
+    settings_tab_data: "Data",
 
     setting_pause_title: "Pause clipboard capture",
     setting_pause_hint: "Temporarily stop recording without closing Klip",
@@ -513,6 +577,8 @@ pub const EN: Strings = Strings {
     setting_win_v_hint: "Alt+V remains available as a fallback",
     setting_plain_default_title: "Paste as plain text by default",
     setting_plain_default_hint: "Automatically strip formatting and colors",
+    setting_keep_open_after_paste_title: "Keep window open after paste",
+    setting_keep_open_after_paste_hint: "Do not auto-hide Klip after pasting (press Esc or click outside to close)",
 
     setting_language_title: "Language",
     setting_language_hint: "Follows Windows display language by default",
@@ -560,6 +626,16 @@ pub const EN: Strings = Strings {
 
     pos_fixed: "Fixed Corner",
     pos_free: "Free Move",
+    pos_cursor: "Near Cursor",
+    tip_keep_open: "Pin window open",
+    tip_unpin_window: "Unpin window",
+    tip_pause: "Pause capture",
+    tip_resume: "Resume capture",
+    tip_close: "Close (Esc)",
+    tip_settings: "Settings (Ctrl+,)",
+    tip_pin_item: "Pin (Ctrl+P)",
+    tip_unpin_item: "Unpin (Ctrl+P)",
+    tip_more_actions: "More actions",
 
     anchor_bottom_right: "Bottom Right",
     anchor_top_right: "Top Right",
@@ -586,6 +662,11 @@ pub const EN: Strings = Strings {
     toast_reset_pos: "Window position reset",
     toast_clear_failed: "Clear history failed",
     toast_settings_saved: "Settings saved",
+    toast_uipi_blocked: "Paste blocked by admin app — item kept in queue",
+    toast_paste_failed: "Auto-paste failed — copied to clipboard, press Ctrl+V",
+    badge_pasted: "Pasted",
+    badge_next: "Next",
+    session_reset_btn: "Reset",
 
     tray_open: "Open Klip (Win+V / Alt+V)",
     tray_settings: "Settings...",
@@ -662,6 +743,13 @@ pub fn format_stats_summary(
             let noun = if total == 1 { "item" } else { "items" };
             format!("{total} {noun} ({pinned} pinned) · Images {blob_str}")
         }
+    }
+}
+
+pub fn format_pasted_session(lang: Lang, count: usize) -> String {
+    match lang {
+        Lang::Th => format!("วางแล้ว {count} รายการ"),
+        Lang::En => format!("{count} pasted"),
     }
 }
 

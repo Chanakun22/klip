@@ -35,6 +35,8 @@ pub struct Palette {
     pub danger_soft: Color,
     pub amber: Color,
     pub amber_soft: Color,
+    pub success: Color,
+    pub success_soft: Color,
     pub code_bg: Color,
     pub scrim: Color,
 }
@@ -43,10 +45,10 @@ impl Palette {
     pub fn light() -> Self {
         Self {
             dark: false,
-            shell_bg: Color::from_rgba8(235, 241, 250, 0.98),
-            sheet_bg: Color::from_rgba8(248, 250, 254, 0.99),
+            shell_bg: Color::from_rgba8(245, 247, 251, 0.99),
+            sheet_bg: Color::from_rgba8(255, 255, 255, 0.99),
             section_bg: Color::from_rgba8(255, 255, 255, 0.92),
-            input_bg: Color::from_rgba8(226, 234, 246, 0.96),
+            input_bg: Color::from_rgba8(234, 238, 245, 0.98),
             card_bg: Color::from_rgba8(248, 250, 254, 0.96),
             card_border: Color::from_rgba8(15, 23, 42, 0.065),
             pill_bg: Color::from_rgba8(15, 23, 42, 0.045),
@@ -69,6 +71,8 @@ impl Palette {
             danger_soft: Color::from_rgba8(210, 24, 36, 0.11),
             amber: Color::from_rgb8(180, 92, 0),
             amber_soft: Color::from_rgba8(245, 158, 11, 0.14),
+            success: Color::from_rgb8(17, 105, 50),
+            success_soft: Color::from_rgba8(22, 163, 74, 0.13),
             code_bg: Color::from_rgba8(15, 23, 42, 0.05),
             scrim: Color::from_rgba8(15, 23, 42, 0.34),
         }
@@ -77,10 +81,10 @@ impl Palette {
     pub fn dark() -> Self {
         Self {
             dark: true,
-            shell_bg: Color::from_rgba8(24, 28, 37, 0.97),
-            sheet_bg: Color::from_rgba8(32, 37, 48, 0.99),
+            shell_bg: Color::from_rgba8(23, 27, 35, 0.98),
+            sheet_bg: Color::from_rgba8(31, 37, 48, 0.99),
             section_bg: Color::from_rgba8(255, 255, 255, 0.04),
-            input_bg: Color::from_rgba8(17, 20, 27, 0.96),
+            input_bg: Color::from_rgba8(16, 19, 25, 0.98),
             card_bg: Color::from_rgba8(255, 255, 255, 0.052),
             card_border: Color::from_rgba8(255, 255, 255, 0.075),
             pill_bg: Color::from_rgba8(255, 255, 255, 0.055),
@@ -103,6 +107,8 @@ impl Palette {
             danger_soft: Color::from_rgba8(255, 82, 74, 0.16),
             amber: Color::from_rgb8(251, 191, 36),
             amber_soft: Color::from_rgba8(251, 191, 36, 0.15),
+            success: Color::from_rgb8(74, 222, 128),
+            success_soft: Color::from_rgba8(34, 197, 94, 0.16),
             code_bg: Color::from_rgba8(0, 0, 0, 0.34),
             scrim: Color::from_rgba8(0, 0, 0, 0.56),
         }
@@ -205,16 +211,16 @@ pub fn clip_card_style(p: Palette, selected: bool) -> impl Fn(&Theme) -> contain
         background: Some(Background::Color(if selected {
             p.selected
         } else {
-            p.card_bg
+            Color::TRANSPARENT
         })),
         border: Border {
             color: if selected {
                 p.selected_border
             } else {
-                p.card_border
+                Color::TRANSPARENT
             },
-            width: if selected { 1.5 } else { 1.0 },
-            radius: 10.0.into(),
+            width: if selected { 1.0 } else { 0.0 },
+            radius: 8.0.into(),
         },
         text_color: Some(p.text_primary),
         shadow: Shadow::default(),
@@ -458,6 +464,19 @@ pub fn keycap_badge_style(p: Palette) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
+pub fn tooltip_style(p: Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(p.sheet_bg)),
+        border: Border {
+            color: p.border_outer,
+            width: 1.0,
+            radius: 6.0.into(),
+        },
+        text_color: Some(p.text_primary),
+        shadow: Shadow::default(),
+    }
+}
+
 pub fn nav_tab_btn_style(
     p: Palette,
     active: bool,
@@ -465,10 +484,16 @@ pub fn nav_tab_btn_style(
     move |_, status| {
         let bg = match status {
             button::Status::Pressed => p.active_pill,
-            button::Status::Hovered => p.hover,
+            button::Status::Hovered => {
+                if active {
+                    p.active_pill_bg
+                } else {
+                    p.hover
+                }
+            }
             _ => {
                 if active {
-                    p.accent_soft
+                    p.active_pill_bg
                 } else {
                     Color::TRANSPARENT
                 }
@@ -482,7 +507,7 @@ pub fn nav_tab_btn_style(
                 p.text_secondary
             },
             border: Border {
-                radius: 8.0.into(),
+                radius: 6.0.into(),
                 ..Default::default()
             },
             shadow: Shadow::default(),
@@ -942,6 +967,11 @@ mod tests {
                 keycap_badge_style(p)(&theme).shadow.color.a,
                 0.0,
                 "{name}: keycap_badge_style must not set non-zero shadow"
+            );
+            assert_eq!(
+                tooltip_style(p)(&theme).shadow.color.a,
+                0.0,
+                "{name}: tooltip_style must not set non-zero shadow"
             );
         }
     }
