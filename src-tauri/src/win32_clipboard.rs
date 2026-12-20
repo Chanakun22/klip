@@ -44,6 +44,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 static SELF_PASTE_SEQ: AtomicU32 = AtomicU32::new(0);
+static SELF_PASTE_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 static LISTENER_STARTED: AtomicBool = AtomicBool::new(false);
 
 pub struct ClipboardContext {
@@ -123,6 +124,9 @@ unsafe extern "system" fn clipboard_wnd_proc(
 }
 
 unsafe fn handle_clipboard_update() {
+    if SELF_PASTE_IN_PROGRESS.load(Ordering::SeqCst) {
+        return;
+    }
     let seq = GetClipboardSequenceNumber();
     let ignored_seq = SELF_PASTE_SEQ.load(Ordering::SeqCst);
     if ignored_seq != 0 && seq == ignored_seq {
@@ -164,7 +168,11 @@ unsafe fn handle_clipboard_update() {
         return;
     }
 
-    // Re-check self-paste sequence number after acquiring OpenClipboard to close TOCTOU window
+    // Re-check self-paste guard and sequence number after acquiring OpenClipboard to close TOCTOU window
+    if SELF_PASTE_IN_PROGRESS.load(Ordering::SeqCst) {
+        let _ = CloseClipboard();
+        return;
+    }
     let seq_after_open = GetClipboardSequenceNumber();
     let ignored_after_open = SELF_PASTE_SEQ.load(Ordering::SeqCst);
     if ignored_after_open != 0 && seq_after_open == ignored_after_open {
@@ -778,6 +786,8 @@ pub fn write_clip_to_clipboard(item: &ClipItem, plain_only: bool, override_text:
             return Err("Could not open Windows clipboard (locked by another app)".to_string());
         }
 
+        SELF_PASTE_IN_PROGRESS.store(true, Ordering::SeqCst);
+
         let res = (|| -> Result<(), String> {
             EmptyClipboard().map_err(|e| format!("EmptyClipboard failed: {e}"))?;
 
@@ -833,10 +843,14 @@ pub fn write_clip_to_clipboard(item: &ClipItem, plain_only: bool, override_text:
             Ok(())
         })();
 
-        // Record sequence number BEFORE closing so our own WM_CLIPBOARDUPDATE is ignored
-        let seq = GetClipboardSequenceNumber();
-        SELF_PASTE_SEQ.store(seq, Ordering::SeqCst);
+        // Record sequence number both before AND after CloseClipboard() so any
+        // format-synthesis increment during close does not trigger self-ingestion.
+        let seq_before_close = GetClipboardSequenceNumber();
+        SELF_PASTE_SEQ.store(seq_before_close, Ordering::SeqCst);
         let _ = CloseClipboard();
+        let seq_after_close = GetClipboardSequenceNumber();
+        SELF_PASTE_SEQ.store(seq_after_close, Ordering::SeqCst);
+        SELF_PASTE_IN_PROGRESS.store(false, Ordering::SeqCst);
 
         res
     }

@@ -165,6 +165,8 @@ static LAST_TARGET_HWND: AtomicIsize = AtomicIsize::new(0);
 static LAST_EXTERNAL_APP_HWND: AtomicIsize = AtomicIsize::new(0);
 static OVERLAY_VISIBLE: AtomicBool = AtomicBool::new(false);
 static ACTIVE_MODE: AtomicBool = AtomicBool::new(false);
+static KEEP_OPEN: AtomicBool = AtomicBool::new(false);
+static SPACE_QUICKLOOK_ARMED: AtomicBool = AtomicBool::new(false);
 static DRAGGING: AtomicBool = AtomicBool::new(false);
 static SHOWN_AT_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_OUTSIDE_DISMISS_MS: AtomicU64 = AtomicU64::new(0);
@@ -278,6 +280,14 @@ pub fn is_dragging() -> bool {
     DRAGGING.load(Ordering::SeqCst)
 }
 
+pub fn set_keep_open(enabled: bool) {
+    KEEP_OPEN.store(enabled, Ordering::SeqCst);
+}
+
+pub fn is_keep_open() -> bool {
+    KEEP_OPEN.load(Ordering::SeqCst)
+}
+
 pub fn main_hwnd() -> isize {
     MAIN_HWND.load(Ordering::SeqCst)
 }
@@ -309,6 +319,24 @@ pub fn should_forward_hover_wheel(
     fg_hwnd: isize,
 ) -> bool {
     overlay_visible && !dragging && main_hwnd != 0 && (!active_mode || fg_hwnd != main_hwnd)
+}
+
+/// Pure predicate deciding whether an `EVENT_SYSTEM_FOREGROUND` transition should dismiss the overlay.
+/// Pin-open (`keep_open == true`) prevents auto-dismiss when switching across target apps.
+pub fn should_dismiss_on_foreground_change(
+    overlay_visible: bool,
+    active_mode: bool,
+    dragging: bool,
+    keep_open: bool,
+    since_shown_ms: u64,
+    new_fg: isize,
+    main_hwnd: isize,
+    last_target_hwnd: isize,
+) -> bool {
+    if !overlay_visible || active_mode || dragging || keep_open || since_shown_ms <= 150 {
+        return false;
+    }
+    new_fg != 0 && new_fg != main_hwnd && new_fg != last_target_hwnd
 }
 
 /// Returns `true` for Windows shell/taskbar/tray chrome window classes that should not be treated
@@ -664,10 +692,16 @@ pub fn show_noactivate(hwnd: HWND) {
     win32_hotkey::trace_log(format!("FRAME_GEOM {}", frame_geometry_diag(hwnd)));
 }
 
+pub fn set_space_quicklook_armed(armed: bool) {
+    SPACE_QUICKLOOK_ARMED.store(armed, Ordering::Relaxed);
+}
+
 /// Hides the overlay and resets back to Stage-1 non-activating mode.
 pub fn hide_overlay(hwnd: HWND) {
     OVERLAY_VISIBLE.store(false, Ordering::SeqCst);
     ACTIVE_MODE.store(false, Ordering::SeqCst);
+    KEEP_OPEN.store(false, Ordering::SeqCst);
+    SPACE_QUICKLOOK_ARMED.store(false, Ordering::Relaxed);
     DRAGGING.store(false, Ordering::SeqCst);
     set_escape_hotkey_enabled(false);
     set_stage1_kb_hook_enabled(false);
@@ -827,7 +861,10 @@ pub fn start_dismiss_watcher(on_dismiss: DismissCallback) {
                         esc_registered = false;
                     }
                 } else if msg.message == WM_HOTKEY && msg.wParam.0 as i32 == ESCAPE_HOTKEY_ID {
-                    if OVERLAY_VISIBLE.load(Ordering::SeqCst) && !ACTIVE_MODE.load(Ordering::SeqCst) {
+                    if OVERLAY_VISIBLE.load(Ordering::SeqCst)
+                        && !ACTIVE_MODE.load(Ordering::SeqCst)
+                        && !KEEP_OPEN.load(Ordering::SeqCst)
+                    {
                         if let Some(cb) = KEY_CB.lock().clone() {
                             cb(OverlayKey::Escape);
                         } else if let Some(cb) = DISMISS_CB.lock().clone() {
@@ -837,6 +874,10 @@ pub fn start_dismiss_watcher(on_dismiss: DismissCallback) {
                 } else if msg.message == WM_FORWARD_STAGE1_KEY {
                     if OVERLAY_VISIBLE.load(Ordering::SeqCst) && !ACTIVE_MODE.load(Ordering::SeqCst) {
                         if let Some(key) = OverlayKey::decode(msg.wParam.0, msg.lParam.0) {
+                            win32_hotkey::trace_log(format!(
+                                "STAGE1_KEY_INTERCEPT key={key:?} {}",
+                                focus_state_diag()
+                            ));
                             if let Some(cb) = KEY_CB.lock().clone() {
                                 cb(key);
                             }
@@ -902,7 +943,11 @@ unsafe extern "system" fn low_level_stage1_keyboard_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if code >= 0 && OVERLAY_VISIBLE.load(Ordering::Relaxed) && !ACTIVE_MODE.load(Ordering::Relaxed) {
+    if code >= 0
+        && OVERLAY_VISIBLE.load(Ordering::Relaxed)
+        && !ACTIVE_MODE.load(Ordering::Relaxed)
+        && !KEEP_OPEN.load(Ordering::Relaxed)
+    {
         let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
         let injected = (kb.flags.0 & 0x10) != 0;
         if !injected {
@@ -916,6 +961,11 @@ unsafe extern "system" fn low_level_stage1_keyboard_proc(
                     || ((GetAsyncKeyState(VK_RWIN.0 as i32) as u16 & 0x8000) != 0);
 
                 if let Some(ov_key) = classify_stage1_key(vk, ctrl, shift, alt, win) {
+                    if ov_key == OverlayKey::Space
+                        && !SPACE_QUICKLOOK_ARMED.load(Ordering::Relaxed)
+                    {
+                        return CallNextHookEx(None, code, wparam, lparam);
+                    }
                     if (vk as usize) < SWALLOWED_STAGE1_VKS.len() {
                         SWALLOWED_STAGE1_VKS[vk as usize].store(true, Ordering::Relaxed);
                     }
@@ -929,10 +979,6 @@ unsafe extern "system" fn low_level_stage1_keyboard_proc(
                             LPARAM(data),
                         );
                     }
-                    win32_hotkey::trace_log(format!(
-                        "STAGE1_KEY_INTERCEPT key={ov_key:?} {}",
-                        focus_state_diag()
-                    ));
                     return LRESULT(1);
                 }
             } else if msg == WM_KEYUP || msg == WM_SYSKEYUP {
@@ -997,7 +1043,7 @@ unsafe extern "system" fn low_level_mouse_proc(
                 }
             }
         } else if msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN {
-            if since_shown_ms() > 150 {
+            if !KEEP_OPEN.load(Ordering::Relaxed) && since_shown_ms() > 150 {
                 let raw = MAIN_HWND.load(Ordering::Relaxed);
                 if raw != 0 {
                     let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
@@ -1036,19 +1082,17 @@ unsafe extern "system" fn win_event_proc(
         return;
     }
     record_external_app_if_valid(hwnd);
-    if !OVERLAY_VISIBLE.load(Ordering::Relaxed)
-        || ACTIVE_MODE.load(Ordering::Relaxed)
-        || DRAGGING.load(Ordering::Relaxed)
-    {
-        return;
-    }
-    if since_shown_ms() <= 150 {
-        return;
-    }
     let new_fg = hwnd.0 as isize;
-    let ours = MAIN_HWND.load(Ordering::Relaxed);
-    let target = LAST_TARGET_HWND.load(Ordering::Relaxed);
-    if new_fg != 0 && new_fg != ours && new_fg != target {
+    if should_dismiss_on_foreground_change(
+        OVERLAY_VISIBLE.load(Ordering::Relaxed),
+        ACTIVE_MODE.load(Ordering::Relaxed),
+        DRAGGING.load(Ordering::Relaxed),
+        KEEP_OPEN.load(Ordering::Relaxed),
+        since_shown_ms(),
+        new_fg,
+        MAIN_HWND.load(Ordering::Relaxed),
+        LAST_TARGET_HWND.load(Ordering::Relaxed),
+    ) {
         let tid = DISMISS_THREAD_ID.load(Ordering::Relaxed);
         if tid != 0 {
             let _ = PostThreadMessageW(tid, WM_DISMISS_OVERLAY, WPARAM(2), LPARAM(0));
@@ -1060,7 +1104,8 @@ unsafe extern "system" fn win_event_proc(
 mod tests {
     use super::{
         classify_stage1_key, extract_wheel_delta, is_shell_chrome_class,
-        should_forward_hover_wheel, wheel_delta_to_pixels, OverlayKey,
+        should_dismiss_on_foreground_change, should_forward_hover_wheel, wheel_delta_to_pixels,
+        OverlayKey,
     };
 
     #[test]
@@ -1186,5 +1231,40 @@ mod tests {
         assert!(is_shell_chrome_class("#32768"));
         assert!(!is_shell_chrome_class("Chrome_WidgetWin_1"));
         assert!(!is_shell_chrome_class("Notepad"));
+    }
+
+    #[test]
+    fn foreground_change_respects_keep_open_and_target() {
+        let main = 0x1000isize;
+        let target_a = 0x2000isize;
+        let target_b = 0x3000isize;
+
+        // Unpinned: switching to a different app dismisses after grace period
+        assert!(should_dismiss_on_foreground_change(
+            true, false, false, false, 200, target_b, main, target_a
+        ));
+        // Pin-open: switching to another app must NOT dismiss
+        assert!(!should_dismiss_on_foreground_change(
+            true, false, false, true, 200, target_b, main, target_a
+        ));
+        // Same target or main window or grace period or active/dragging/hidden never dismiss
+        assert!(!should_dismiss_on_foreground_change(
+            true, false, false, false, 200, target_a, main, target_a
+        ));
+        assert!(!should_dismiss_on_foreground_change(
+            true, false, false, false, 200, main, main, target_a
+        ));
+        assert!(!should_dismiss_on_foreground_change(
+            true, false, false, false, 150, target_b, main, target_a
+        ));
+        assert!(!should_dismiss_on_foreground_change(
+            true, true, false, false, 200, target_b, main, target_a
+        ));
+        assert!(!should_dismiss_on_foreground_change(
+            true, false, true, false, 200, target_b, main, target_a
+        ));
+        assert!(!should_dismiss_on_foreground_change(
+            false, false, false, false, 200, target_b, main, target_a
+        ));
     }
 }

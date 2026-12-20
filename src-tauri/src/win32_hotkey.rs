@@ -96,9 +96,14 @@ fn init_trace_logger() {
         let _ = thread::Builder::new()
             .name("klip-hotkey-trace".to_string())
             .spawn(move || {
-                let log_path = dirs::data_local_dir()
-                    .unwrap_or_else(|| std::path::PathBuf::from("."))
-                    .join("Klip")
+                let log_path = std::env::var_os("KLIP_DATA_DIR")
+                    .filter(|v| !v.is_empty())
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(|| {
+                        dirs::data_local_dir()
+                            .unwrap_or_else(|| std::path::PathBuf::from("."))
+                            .join("Klip")
+                    })
                     .join("hotkey_trace.log");
                 if let Some(parent) = log_path.parent() {
                     let _ = std::fs::create_dir_all(parent);
