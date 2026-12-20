@@ -200,6 +200,42 @@ pub fn compute_anchor_pos(
     )
 }
 
+/// Computes a cursor-anchored popup position (Fitts's Law) that flips left/up
+/// near screen edges and clamps strictly inside the active monitor's work area.
+pub fn compute_cursor_pos(
+    cursor_x: i32,
+    cursor_y: i32,
+    win_w: i32,
+    win_h: i32,
+    work_left: i32,
+    work_top: i32,
+    work_right: i32,
+    work_bottom: i32,
+    margin: i32,
+) -> (i32, i32) {
+    let raw_x = if cursor_x + 12 + win_w > work_right - margin {
+        cursor_x - win_w - 12
+    } else {
+        cursor_x + 12
+    };
+    let raw_y = if cursor_y + 16 + win_h > work_bottom - margin {
+        cursor_y - win_h - 12
+    } else {
+        cursor_y + 16
+    };
+    clamp_pos_to_work_area(
+        raw_x,
+        raw_y,
+        win_w,
+        win_h,
+        work_left,
+        work_top,
+        work_right,
+        work_bottom,
+        margin,
+    )
+}
+
 pub fn position_window_for_settings(hwnd: HWND, settings: &AppSettings) {
     unsafe {
         let mut wr = RECT::default();
@@ -260,16 +296,30 @@ pub fn position_window_for_settings(hwnd: HWND, settings: &AppSettings) {
         };
         if GetMonitorInfoW(hmon, &mut mi).as_bool() {
             let work = mi.rcWork;
-            let (x, y) = compute_anchor_pos(
-                &settings.fixed_anchor,
-                win_w,
-                win_h,
-                work.left,
-                work.top,
-                work.right,
-                work.bottom,
-                margin,
-            );
+            let (x, y) = if settings.window_position_mode == "cursor" {
+                compute_cursor_pos(
+                    pt.x,
+                    pt.y,
+                    win_w,
+                    win_h,
+                    work.left,
+                    work.top,
+                    work.right,
+                    work.bottom,
+                    margin,
+                )
+            } else {
+                compute_anchor_pos(
+                    &settings.fixed_anchor,
+                    win_w,
+                    win_h,
+                    work.left,
+                    work.top,
+                    work.right,
+                    work.bottom,
+                    margin,
+                )
+            };
             let _ = SetWindowPos(
                 hwnd,
                 None,
@@ -521,5 +571,23 @@ mod tests {
     fn clamp_and_anchor_basic() {
         let (x, y) = compute_anchor_pos("bottom_right", 384, 512, 0, 0, 1920, 1040, 14);
         assert_eq!((x, y), (1920 - 384 - 14, 1040 - 512 - 14));
+    }
+
+    #[test]
+    fn cursor_pos_offsets_flips_and_clamps_across_monitors() {
+        // Primary monitor center: straightforward (+12, +16) offset
+        let (x, y) = compute_cursor_pos(500, 400, 384, 512, 0, 0, 1920, 1040, 14);
+        assert_eq!((x, y), (512, 416));
+
+        // Near bottom-right corner: flips left & up and stays inside work area
+        let (x2, y2) = compute_cursor_pos(1850, 980, 384, 512, 0, 0, 1920, 1040, 14);
+        assert_eq!((x2, y2), (1850 - 384 - 12, 980 - 512 - 12));
+        assert!(x2 >= 14 && x2 + 384 <= 1920 - 14);
+        assert!(y2 >= 14 && y2 + 512 <= 1040 - 14);
+
+        // Secondary monitor with negative X work area: stays strictly inside [-1920 + 14, -384 - 14]
+        let (x3, y3) = compute_cursor_pos(-1910, 50, 384, 512, -1920, 0, 0, 1040, 14);
+        assert!(x3 >= -1920 + 14 && x3 + 384 <= -14);
+        assert!(y3 >= 14 && y3 + 512 <= 1040 - 14);
     }
 }

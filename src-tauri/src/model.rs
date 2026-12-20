@@ -56,6 +56,10 @@ pub struct ClipItem {
     pub created_at: i64,
     pub updated_at: i64,
     pub use_count: i64,
+    #[serde(default)]
+    pub paste_count: i64,
+    #[serde(default)]
+    pub last_pasted_at: Option<i64>,
     pub match_indices: Vec<u32>,
     pub score: u32,
 }
@@ -106,6 +110,10 @@ fn default_launch_at_startup() -> bool {
     true
 }
 
+fn default_keep_open_after_paste() -> bool {
+    true
+}
+
 fn default_retention_hours() -> u32 {
     24
 }
@@ -128,6 +136,8 @@ pub struct AppSettings {
     pub excluded_apps: Vec<String>,
     pub theme: String,
     pub paste_as_plain_default: bool,
+    #[serde(default = "default_keep_open_after_paste")]
+    pub keep_open_after_paste: bool,
     #[serde(default = "default_window_position_mode")]
     pub window_position_mode: String,
     #[serde(default = "default_fixed_anchor")]
@@ -163,6 +173,7 @@ impl Default for AppSettings {
             ],
             theme: "system".to_string(),
             paste_as_plain_default: false,
+            keep_open_after_paste: default_keep_open_after_paste(),
             window_position_mode: default_window_position_mode(),
             fixed_anchor: default_fixed_anchor(),
             saved_window_pos: None,
@@ -215,4 +226,45 @@ pub struct PasteResult {
     pub pasted: bool,
     pub uipi_blocked: bool,
     pub message: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppSettings;
+
+    #[test]
+    fn default_keep_open_after_paste_is_true() {
+        assert!(AppSettings::default().keep_open_after_paste);
+    }
+
+    #[test]
+    fn legacy_settings_json_defaults_keep_open_after_paste_to_true() {
+        let json = r#"{
+            "interceptWinV": true,
+            "fallbackHotkey": "Alt+V",
+            "maxHistoryItems": 5000,
+            "paused": false,
+            "excludedApps": [],
+            "theme": "system",
+            "pasteAsPlainDefault": false
+        }"#;
+        let parsed: AppSettings = serde_json::from_str(json).expect("legacy json should parse");
+        assert!(parsed.keep_open_after_paste);
+    }
+
+    #[test]
+    fn explicit_keep_open_after_paste_false_is_preserved() {
+        let json = r#"{
+            "interceptWinV": true,
+            "fallbackHotkey": "Alt+V",
+            "maxHistoryItems": 5000,
+            "paused": false,
+            "excludedApps": [],
+            "theme": "system",
+            "pasteAsPlainDefault": false,
+            "keepOpenAfterPaste": false
+        }"#;
+        let parsed: AppSettings = serde_json::from_str(json).expect("explicit json should parse");
+        assert!(!parsed.keep_open_after_paste);
+    }
 }

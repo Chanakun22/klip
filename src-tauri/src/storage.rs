@@ -157,7 +157,7 @@ impl Storage {
                         NULL,
                         preview_text, blob_path, thumb_path, image_width, image_height,
                         byte_size, source_app, source_title, pinned, collection,
-                        created_at, updated_at, use_count
+                        created_at, updated_at, use_count, paste_count, last_pasted_at
                  FROM clips
                  WHERE pinned = 1 OR created_at >= ?1
                  ORDER BY pinned DESC, updated_at DESC",
@@ -198,7 +198,9 @@ impl Storage {
                 collection TEXT,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL,
-                use_count INTEGER NOT NULL DEFAULT 1
+                use_count INTEGER NOT NULL DEFAULT 1,
+                paste_count INTEGER NOT NULL DEFAULT 0,
+                last_pasted_at INTEGER
             );
 
             DROP INDEX IF EXISTS idx_clips_pinned_updated;
@@ -245,6 +247,31 @@ impl Storage {
             ",
         )
         .map_err(|e| format!("Failed to initialize SQLite schema: {e}"))?;
+
+        // Idempotent migration for existing databases lacking paste tracking columns.
+        let mut cols = Vec::new();
+        {
+            let mut stmt = conn
+                .prepare("PRAGMA table_info(clips)")
+                .map_err(|e| format!("Failed to inspect clips schema: {e}"))?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(1))
+                .map_err(|e| format!("Failed to query clips schema: {e}"))?;
+            for name in rows.flatten() {
+                cols.push(name);
+            }
+        }
+        if !cols.iter().any(|c| c == "paste_count") {
+            conn.execute(
+                "ALTER TABLE clips ADD COLUMN paste_count INTEGER NOT NULL DEFAULT 0",
+                [],
+            )
+            .map_err(|e| format!("Failed to migrate paste_count column: {e}"))?;
+        }
+        if !cols.iter().any(|c| c == "last_pasted_at") {
+            conn.execute("ALTER TABLE clips ADD COLUMN last_pasted_at INTEGER", [])
+                .map_err(|e| format!("Failed to migrate last_pasted_at column: {e}"))?;
+        }
         Ok(())
     }
 
@@ -404,26 +431,30 @@ impl Storage {
         Self::get_by_id_locked(&conn, id)
     }
 
-    pub fn touch_used(&self, id: i64) -> Result<(), String> {
+    /// Records a successful paste without mutating `updated_at` or reordering the list (Spatial Stability).
+    pub fn mark_pasted(&self, id: i64) -> Result<(), String> {
         let now = now_millis();
         let conn = self.conn.lock();
         conn.execute(
-            "UPDATE clips SET updated_at = ?1, use_count = use_count + 1 WHERE id = ?2",
+            "UPDATE clips SET paste_count = paste_count + 1, last_pasted_at = ?1 WHERE id = ?2",
             params![now, id],
         )
-        .map_err(|e| format!("touch_used failed: {e}"))?;
+        .map_err(|e| format!("mark_pasted failed: {e}"))?;
         {
             let mut cache = self.hot_cache.write();
             if !cache.dirty {
                 if let Some(item) = cache.items.iter_mut().find(|c| c.id == id) {
-                    item.updated_at = now;
-                    item.use_count += 1;
-                    cache.sort_items();
+                    item.paste_count += 1;
+                    item.last_pasted_at = Some(now);
                 }
             }
         }
         drop(conn);
         Ok(())
+    }
+
+    pub fn touch_used(&self, id: i64) -> Result<(), String> {
+        self.mark_pasted(id)
     }
 
     pub fn toggle_pin(&self, id: i64) -> Result<ClipItem, String> {
@@ -526,16 +557,18 @@ impl Storage {
             "INSERT INTO clips (
                 content_hash, kind, text_content, html_content, preview_text,
                 blob_path, thumb_path, image_width, image_height, byte_size,
-                source_app, source_title, pinned, collection, created_at, updated_at, use_count
+                source_app, source_title, pinned, collection, created_at, updated_at, use_count, paste_count, last_pasted_at
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5,
                 ?6, ?7, ?8, ?9, ?10,
-                ?11, ?12, ?13, ?14, ?15, ?16, ?17
+                ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19
             )
             ON CONFLICT(content_hash) DO UPDATE SET
                 pinned = MAX(pinned, excluded.pinned),
                 updated_at = MAX(updated_at, excluded.updated_at),
-                use_count = MAX(use_count, excluded.use_count)",
+                use_count = MAX(use_count, excluded.use_count),
+                paste_count = MAX(paste_count, excluded.paste_count),
+                last_pasted_at = COALESCE(MAX(last_pasted_at, excluded.last_pasted_at), last_pasted_at, excluded.last_pasted_at)",
             params![
                 item.content_hash,
                 item.kind.as_str(),
@@ -554,6 +587,8 @@ impl Storage {
                 item.created_at,
                 item.updated_at,
                 item.use_count,
+                item.paste_count,
+                item.last_pasted_at,
             ],
         )
         .map_err(|e| format!("restore_clip failed: {e}"))?;
@@ -562,7 +597,7 @@ impl Storage {
             .query_row(
                 "SELECT id, content_hash, kind, text_content, html_content, preview_text,
                         blob_path, thumb_path, image_width, image_height, byte_size,
-                        source_app, source_title, pinned, collection, created_at, updated_at, use_count
+                        source_app, source_title, pinned, collection, created_at, updated_at, use_count, paste_count, last_pasted_at
                  FROM clips WHERE content_hash = ?1",
                 params![item.content_hash],
                 row_to_clip,
@@ -888,7 +923,7 @@ impl Storage {
                     NULL,
                     c.preview_text, c.blob_path, c.thumb_path, c.image_width, c.image_height,
                     c.byte_size, c.source_app, c.source_title, c.pinned, c.collection,
-                    c.created_at, c.updated_at, c.use_count
+                    c.created_at, c.updated_at, c.use_count, c.paste_count, c.last_pasted_at
              FROM clips_fts f
              JOIN clips c ON c.id = f.rowid
              WHERE clips_fts MATCH ?1",
@@ -927,7 +962,7 @@ impl Storage {
                     NULL,
                     preview_text, blob_path, thumb_path, image_width, image_height,
                     byte_size, source_app, source_title, pinned, collection,
-                    created_at, updated_at, use_count
+                    created_at, updated_at, use_count, paste_count, last_pasted_at
              FROM clips",
         );
 
@@ -984,7 +1019,7 @@ impl Storage {
             "SELECT id, content_hash, kind, text_content, html_content,
                     preview_text, blob_path, thumb_path, image_width, image_height,
                     byte_size, source_app, source_title, pinned, collection,
-                    created_at, updated_at, use_count
+                    created_at, updated_at, use_count, paste_count, last_pasted_at
              FROM clips WHERE id = ?1",
             params![id],
             row_to_clip,
@@ -1074,6 +1109,8 @@ fn row_to_clip(r: &rusqlite::Row<'_>) -> rusqlite::Result<ClipItem> {
         created_at: r.get(15)?,
         updated_at: r.get(16)?,
         use_count: r.get(17)?,
+        paste_count: r.get(18)?,
+        last_pasted_at: r.get(19)?,
         match_indices: Vec::new(),
         score: 0,
     })
@@ -1430,5 +1467,98 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mark_pasted_preserves_spatial_order() {
+        let dir = std::env::temp_dir().join("klip_test_spatial_order");
+        let store = Storage::open_in_memory(dir.clone()).unwrap();
+
+        let a = store.upsert_clip(make_text_clip("item A", "Code.exe"), 500).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let b = store.upsert_clip(make_text_clip("item B", "Code.exe"), 500).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let c = store.upsert_clip(make_text_clip("item C", "Code.exe"), 500).unwrap();
+
+        let before_ids: Vec<i64> = store
+            .search(&SearchQuery {
+                query: String::new(),
+                kind: None,
+                pinned_only: false,
+                collection: None,
+                limit: 50,
+            })
+            .unwrap()
+            .items
+            .iter()
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(before_ids, vec![c.id, b.id, a.id]);
+
+        store.mark_pasted(a.id).unwrap();
+        let a_after = store.get_by_id(a.id).unwrap().unwrap();
+        assert_eq!(a_after.paste_count, 1);
+        assert!(a_after.last_pasted_at.is_some());
+        assert_eq!(a_after.updated_at, a.updated_at);
+
+        let after_ids: Vec<i64> = store
+            .search(&SearchQuery {
+                query: String::new(),
+                kind: None,
+                pinned_only: false,
+                collection: None,
+                limit: 50,
+            })
+            .unwrap()
+            .items
+            .iter()
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(after_ids, vec![c.id, b.id, a.id]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn schema_migration_adds_paste_columns() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE clips (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                content_hash TEXT NOT NULL UNIQUE,
+                kind TEXT NOT NULL,
+                text_content TEXT,
+                html_content TEXT,
+                preview_text TEXT NOT NULL,
+                blob_path TEXT,
+                thumb_path TEXT,
+                image_width INTEGER,
+                image_height INTEGER,
+                byte_size INTEGER NOT NULL DEFAULT 0,
+                source_app TEXT,
+                source_title TEXT,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                collection TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                use_count INTEGER NOT NULL DEFAULT 1
+            );
+            INSERT INTO clips (content_hash, kind, preview_text, created_at, updated_at)
+            VALUES ('legacy_hash', 'text', 'legacy', 1000, 1000);",
+        )
+        .unwrap();
+
+        Storage::init_schema(&conn).unwrap();
+        // Idempotent second run
+        Storage::init_schema(&conn).unwrap();
+
+        let row: (i64, Option<i64>) = conn
+            .query_row(
+                "SELECT paste_count, last_pasted_at FROM clips WHERE content_hash = 'legacy_hash'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (0, None));
     }
 }
