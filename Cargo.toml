@@ -1,9 +1,11 @@
 [package]
 name = "klip"
-version = "2.3.1"
-description = "High-speed Windows Clipboard Manager (Native iced + tiny-skia + cosmic-text)"
+version = "2.3.2"
+description = "High-speed Windows 10/11 Clipboard Manager (Native Rust, iced 0.13, windows 0.58, Zero WebView2)"
 authors = ["Klip"]
 edition = "2021"
+license = "MIT"
+repository = "https://github.com/Chanakun22/klip"
 
 [lib]
 name = "klip_lib"

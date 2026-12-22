@@ -5,6 +5,16 @@ All notable changes to **Klip** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.2] - 2026-12-22
+
+### Added
+- **Pinned/Unpinned Hairline Divider**: Added a 1px horizontal rule (`border_hairline`, `15px` total visual gap with `10px` side inset) between pinned items and copied history in the main list. It appears only when both groups have items and stays hidden inside the `Pinned` filter. Scroll-offset math (`compute_scroll_offset`) compensates for the divider height so keyboard navigation stays aligned.
+
+### Changed
+- **Flat Repository Layout**: Moved the Rust crate from `src-tauri/` to the repository root (`Cargo.toml`, `src/`, `tests/`, `fonts/`, `icons/`, `build.rs`, `clippy.toml`) and updated CI/release workflows, scripts, and documentation paths to match.
+- **Theme Tokens & Thai Labels**: Adjusted light-mode amber text contrast (`rgb(154, 72, 0)`), unified corner radii and borderless secondary surfaces in `ui_theme.rs`, and simplified Thai labels in `i18n.rs` (removing English parenthetical tags on theme/position options and changing Quick Look `Plain` to `ข้อความล้วน`).
+- **Telemetry & Overlay Cleanup**: Removed leftover `msedgewebview2.exe` role checks from `win32_telemetry.rs` and updated comments in `win32_overlay.rs` to match the native `iced` binary.
+
 ## [2.3.1] - 2026-12-22
 
 ### Added
