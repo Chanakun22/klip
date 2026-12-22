@@ -96,7 +96,7 @@ fn query_pid_memory(pid: u32) -> Option<(u64, u64, u64)> {
 }
 
 /// Collects live Task Manager `PrivateWorkingSetSize`, `Commit Size` (`PrivateUsage`), and
-/// `WorkingSet` across `klip.exe` and all descendant processes (e.g. `msedgewebview2.exe`).
+/// `WorkingSet` across `klip.exe` and any descendant processes.
 pub fn collect_process_tree_memory() -> ProcessTreeMemory {
     let self_pid = std::process::id();
     let mut all_procs: HashMap<u32, (u32, String)> = HashMap::new();
@@ -145,7 +145,7 @@ pub fn collect_process_tree_memory() -> ProcessTreeMemory {
     let mut total_working_set_bytes = 0u64;
 
     for pid in tree_pids {
-        let (ppid, name) = all_procs
+        let (_, name) = all_procs
             .get(&pid)
             .cloned()
             .unwrap_or_else(|| (0, "klip.exe".to_string()));
@@ -155,10 +155,6 @@ pub fn collect_process_tree_memory() -> ProcessTreeMemory {
         };
         let role = if pid == self_pid {
             "host".to_string()
-        } else if ppid == self_pid && name.eq_ignore_ascii_case("msedgewebview2.exe") {
-            "browser".to_string()
-        } else if name.eq_ignore_ascii_case("msedgewebview2.exe") {
-            "webview2".to_string()
         } else {
             "child".to_string()
         };
@@ -293,7 +289,7 @@ pub fn init_taskbar_anchor(
                 let hinstance = GetModuleHandleW(None).unwrap_or_default();
                 let class_name = w!("KlipTaskbarAnchorClass");
 
-                // Try loading the embedded app icon (resource ID 1 from tauri-winres), fallback to default app icon.
+                // Try loading the embedded app icon (resource ID 1 from winresource), fallback to default app icon.
                 let icon = LoadImageW(
                     hinstance,
                     PCWSTR(1usize as *const u16),

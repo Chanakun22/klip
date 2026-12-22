@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="src-tauri/icons/icon.png" alt="Klip Icon" width="88" height="88" />
+<img src="icons/icon.png" alt="Klip Icon" width="88" height="88" />
 
 # Klip
 
@@ -87,16 +87,16 @@
 .\run-klip.ps1
 
 # หรือ build ด้วย Cargo โดยตรง (LTO + strip, ~7.7 MB)
-cargo build --release --manifest-path src-tauri/Cargo.toml
+cargo build --release
 ```
 
 ### ตรวจสอบก่อน Commit (ตรงกับ CI)
 
 ```powershell
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
-cargo test --manifest-path src-tauri/Cargo.toml --lib
-cargo test --manifest-path src-tauri/Cargo.toml --test interaction_and_contract
-cargo test --manifest-path src-tauri/Cargo.toml --test font_and_i18n
+cargo clippy --all-targets
+cargo test --lib
+cargo test --test interaction_and_contract
+cargo test --test font_and_i18n
 ```
 
 ---

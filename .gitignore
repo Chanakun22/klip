@@ -1,12 +1,10 @@
 # Dependencies
 node_modules/
 
-# Frontend & Tauri build outputs
+# Build outputs
 dist/
 dist-bin/
-src-tauri/target/
-src-tauri/gen/android/
-src-tauri/gen/apple/
+target/
 
 # Binaries & installers (distributed via GitHub Releases)
 *.exe

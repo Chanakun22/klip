@@ -23,20 +23,18 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri -> target
 
       - name: Run Clippy lints
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
+        run: cargo clippy --all-targets
 
       - name: Run Rust unit tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+        run: cargo test --lib
 
       - name: Run contract & invariant tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml --test interaction_and_contract
+        run: cargo test --test interaction_and_contract
 
       - name: Run font fallback & i18n tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml --test font_and_i18n
+        run: cargo test --test font_and_i18n
 
       - name: Verify release build compiles
-        run: cargo check --manifest-path src-tauri/Cargo.toml --release
+        run: cargo check --release

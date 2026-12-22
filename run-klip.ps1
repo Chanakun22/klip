@@ -3,7 +3,7 @@ $targetDir = "$env:LOCALAPPDATA\klip-target"
 $env:CARGO_TARGET_DIR = $targetDir
 
 Write-Host "Building Klip native release binary (iced 0.13 + tiny-skia + cosmic-text, zero WebView2)..." -ForegroundColor Cyan
-cargo build --release --manifest-path src-tauri/Cargo.toml
+cargo build --release
 
 $exe = Join-Path $targetDir "release\klip.exe"
 $outDir = Join-Path $PSScriptRoot "dist-bin"

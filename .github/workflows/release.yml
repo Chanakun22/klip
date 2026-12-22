@@ -21,15 +21,15 @@ jobs:
         id: ver
         shell: pwsh
         run: |
-          $cargoToml = Get-Content -Raw "src-tauri/Cargo.toml"
+          $cargoToml = Get-Content -Raw "Cargo.toml"
           if ($cargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
-            throw "Failed to parse package version from src-tauri/Cargo.toml"
+            throw "Failed to parse package version from Cargo.toml"
           }
           $cargoVer = $Matches[1]
           $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "v$cargoVer" }
           $ver = $tag.TrimStart("v")
           if ($ver -ne $cargoVer) {
-            throw "Release tag '$tag' does not match src-tauri/Cargo.toml version '$cargoVer'"
+            throw "Release tag '$tag' does not match Cargo.toml version '$cargoVer'"
           }
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "ver=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -39,17 +39,15 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri -> target
 
       - name: Run verification tests
         run: |
-          cargo test --manifest-path src-tauri/Cargo.toml --lib
-          cargo test --manifest-path src-tauri/Cargo.toml --test interaction_and_contract
-          cargo test --manifest-path src-tauri/Cargo.toml --test font_and_i18n
+          cargo test --lib
+          cargo test --test interaction_and_contract
+          cargo test --test font_and_i18n
 
       - name: Build native release binary
-        run: cargo build --release --manifest-path src-tauri/Cargo.toml
+        run: cargo build --release
 
       - name: Package portable zip, versioned exe, and SHA-256 checksums
         id: pkg
@@ -59,7 +57,7 @@ jobs:
           $outDir = "release-artifacts"
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
-          $exeSrc = "src-tauri/target/release/klip.exe"
+          $exeSrc = "target/release/klip.exe"
           $exeOut = Join-Path $outDir "klip-$tag-windows-x64.exe"
           $zipOut = Join-Path $outDir "klip-$tag-windows-x64.zip"
 

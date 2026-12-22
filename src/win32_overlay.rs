@@ -514,7 +514,7 @@ fn subclass_if_new(hwnd: HWND, label: &str) {
     }
     let cls = window_class_name(hwnd);
     let ok = unsafe { SetWindowSubclass(hwnd, Some(overlay_subclass_proc), SUBCLASS_ID, 0).as_bool() };
-    // Record attempted HWNDs even when cross-process WebView2 children reject SetWindowSubclass
+    // Record attempted HWNDs even when a child window rejects SetWindowSubclass
     // so show_noactivate does not retry and flush trace logs on every Win+V press.
     set.insert(raw);
     win32_hotkey::trace_log(format!(
@@ -528,7 +528,7 @@ unsafe extern "system" fn enum_child_proc(hwnd: HWND, _lparam: LPARAM) -> BOOL {
     BOOL(1)
 }
 
-/// Ensures the top-level HWND and all current WebView2 child HWNDs have the WM_MOUSEACTIVATE subclass.
+/// Ensures the top-level HWND and all current child HWNDs have the WM_MOUSEACTIVATE subclass.
 pub fn ensure_subclasses(top_hwnd: HWND) {
     subclass_if_new(top_hwnd, "top");
     unsafe {

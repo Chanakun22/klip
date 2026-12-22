@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="src-tauri/icons/icon.png" alt="Klip Icon" width="88" height="88" />
+<img src="icons/icon.png" alt="Klip Icon" width="88" height="88" />
 
 # Klip
 
@@ -87,16 +87,16 @@ Zero WebView2 · ~7.7 MB portable binary · Instant Thai & English fuzzy search 
 .\run-klip.ps1
 
 # Or build manually (LTO + stripped, ~7.7 MB)
-cargo build --release --manifest-path src-tauri/Cargo.toml
+cargo build --release
 ```
 
 ### Verification (CI Parity)
 
 ```powershell
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
-cargo test --manifest-path src-tauri/Cargo.toml --lib
-cargo test --manifest-path src-tauri/Cargo.toml --test interaction_and_contract
-cargo test --manifest-path src-tauri/Cargo.toml --test font_and_i18n
+cargo clippy --all-targets
+cargo test --lib
+cargo test --test interaction_and_contract
+cargo test --test font_and_i18n
 ```
 
 ---
