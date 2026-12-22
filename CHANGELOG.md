@@ -5,6 +5,16 @@ All notable changes to **Klip** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.1] - 2026-12-22
+
+### Added
+- **Live Quasimode Feedforward (`Shift` & `Ctrl`)**: Holding `Shift` or `Ctrl` immediately morphs the footer hint (localized TH/EN) in `accent_text` to preview Plain-Text paste mode or `1–9` quick-paste shortcuts, reverting cleanly on key release.
+- **Inline Row Commit Flash (Locus of Attention)**: `CopyOnly`, `TogglePin`, and visible-overlay `PasteCompleted` trigger a brief `650ms` one-shot `success_soft` / `success` highlight directly on the acted-upon clip row with sequence-guarded cleanup (0-FPS idle, WCAG AA & 1.4.11 verified).
+- **1Hz Discrete Undo Countdown**: `PendingUndo` now displays remaining seconds (`Undo (5s)` → `1s`) using 1-second discrete ticks (5 redraws total across the undo window, 0-FPS idle when expired).
+
+### Changed
+- **Zero-Layout-Shift Unified Footer Slot**: Consolidated Undo, Toast, Paste Session, and live shortcut hints into a single fixed-height (`30px`) footer bar on the main overlay (`resolve_footer_slot`), eliminating vertical layout jumps in the clip list during transient actions.
+
 ## [2.3.0] - 2026-12-21
 
 ### Added
