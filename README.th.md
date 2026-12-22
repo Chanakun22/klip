@@ -17,7 +17,7 @@
 
 <br />
 
-<img src="docs/assets/social-preview.png" alt="ตัวอย่างหน้าตา Klip" width="820" />
+<img src="https://raw.githubusercontent.com/Chanakun22/klip/main/docs/assets/social-preview.png?v=2.3.1" alt="ตัวอย่างหน้าตา Klip" width="820" />
 
 </div>
 

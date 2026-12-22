@@ -17,7 +17,7 @@ Zero WebView2 · ~7.7 MB portable binary · Instant Thai & English fuzzy search 
 
 <br />
 
-<img src="docs/assets/social-preview.png" alt="Klip Preview" width="820" />
+<img src="https://raw.githubusercontent.com/Chanakun22/klip/main/docs/assets/social-preview.png?v=2.3.1" alt="Klip Preview" width="820" />
 
 </div>
 
