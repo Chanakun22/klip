@@ -135,6 +135,8 @@ pub struct Strings {
     // Footer
     pub footer_paused: &'static str,
     pub footer_shortcuts: &'static str,
+    pub footer_shift_plain: &'static str,
+    pub footer_ctrl_quick: &'static str,
 
     // Context menu
     pub menu_quicklook: &'static str,
@@ -332,6 +334,8 @@ pub const TH: Strings = Strings {
 
     footer_paused: "กำลังพักบันทึก",
     footer_shortcuts: "คลิกซ้าย วาง · คลิกขวา เพิ่มเติม · Space ดูเต็ม",
+    footer_shift_plain: "ข้อความล้วน · คลิกหรือ Enter วางแบบตัดฟอร์แมต",
+    footer_ctrl_quick: "กด 1–9 วางทันที · Ctrl+F ค้นหา · Ctrl+P ปักหมุด",
 
     menu_quicklook: "ดูตัวอย่างเต็ม",
     menu_paste_now: "วางทันที",
@@ -522,6 +526,8 @@ pub const EN: Strings = Strings {
 
     footer_paused: "Capture paused",
     footer_shortcuts: "Click Paste · Right-click Menu · Space Preview",
+    footer_shift_plain: "Plain Text · Click or Enter to paste without formatting",
+    footer_ctrl_quick: "Press 1–9 to paste · Ctrl+F Search · Ctrl+P Pin",
 
     menu_quicklook: "Quick Look",
     menu_paste_now: "Paste Now",

@@ -43,13 +43,15 @@ const ROW_HEIGHT: f32 = 52.0;
 const ROW_LIST_SPACING: f32 = 2.0;
 const ROW_RIGHT_SLOT_WIDTH: f32 = 56.0;
 /// Available horizontal width (px) for the single-line title inside the 384px overlay:
-/// 384 - 2 (shell border) - 28 (list L/R pad 14+14) - 24 (card L/R pad 12+12) - 3 (card border)
-/// - 36 (left 36px icon/thumb tile) - 11 (badge gap) - 6 (right gap) - 56 (right 2-icon slot) = 218px.
-pub const ROW_TITLE_MAX_PX: f32 = 218.0;
-/// Uniform 36px left anchor for both icon tiles and image thumbnails.
-pub const ROW_IMAGE_TITLE_MAX_PX: f32 = 218.0;
+/// 384 - 2 (shell border) - 16 (list L/R pad 8+8) - 20 (card L/R pad 10+10) - 2 (card border)
+/// - 34 (left tile) - 10 (badge gap) - 6 (right gap) - 56 (right slot) = 238px (6px scrollbar margin -> 232px).
+pub const ROW_TITLE_MAX_PX: f32 = 232.0;
+/// Uniform 34px left anchor for both icon tiles and image thumbnails.
+pub const ROW_IMAGE_TITLE_MAX_PX: f32 = 232.0;
 const UNDO_WINDOW_SECS: u64 = 5;
 const TOAST_DURATION_MS: u64 = 2200;
+const COMMIT_FLASH_MS: u64 = 650;
+const FOOTER_HEIGHT: f32 = 30.0;
 const CLEAR_CONFIRM_SECS: u64 = 4;
 const HOVER_GUARD_MS: u64 = 240;
 const PASTE_SESSION_IDLE_TTL_SECS: u64 = 60;
@@ -133,7 +135,7 @@ impl TypeScale {
         let f = choice.scale();
         Self {
             factor: f,
-            micro: (11.0 * f * 10.0).round() / 10.0,
+            micro: ((11.0 * f * 10.0).round() / 10.0).max(11.0),
             caption: (11.8 * f * 10.0).round() / 10.0,
             label: (12.8 * f * 10.0).round() / 10.0,
             body: (13.8 * f * 10.0).round() / 10.0,
@@ -865,9 +867,57 @@ pub fn pack_tokens_into_rows(tokens: &[String], max_row_px: f32) -> Vec<Vec<(usi
     rows
 }
 
+/// Pure footer slot arbitration (Zero-Layout-Shift unified status & quasimode bar).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FooterSlot {
+    Undo,
+    Toast,
+    PasteSession,
+    ShiftPlain,
+    CtrlQuick,
+    Paused,
+    Default,
+}
+
+pub fn resolve_footer_slot(
+    has_undo: bool,
+    has_toast: bool,
+    has_paste_session: bool,
+    paused: bool,
+    shift_held: bool,
+    ctrl_held: bool,
+) -> FooterSlot {
+    if has_undo {
+        FooterSlot::Undo
+    } else if has_toast {
+        FooterSlot::Toast
+    } else if has_paste_session {
+        FooterSlot::PasteSession
+    } else if shift_held {
+        FooterSlot::ShiftPlain
+    } else if ctrl_held {
+        FooterSlot::CtrlQuick
+    } else if paused {
+        FooterSlot::Paused
+    } else {
+        FooterSlot::Default
+    }
+}
+
+/// Pure 1Hz discrete countdown step for `PendingUndo` (returns `None` when expired).
+pub fn tick_undo_remaining(remaining_secs: u8) -> Option<u8> {
+    remaining_secs.checked_sub(1).filter(|&r| r > 0)
+}
+
+/// Pure sequence guard preventing stale commit-flash timers from clearing newer flashes.
+pub fn should_clear_commit_flash(current: Option<(u64, i64)>, seq: u64) -> bool {
+    current.is_some_and(|(cur_seq, _)| cur_seq == seq)
+}
+
 #[derive(Debug, Clone)]
 struct PendingUndo {
     seq: u64,
+    remaining_secs: u8,
     item: ClipItem,
 }
 
@@ -893,7 +943,9 @@ pub enum Message {
     TogglePin(i64),
     DeleteClip(i64),
     UndoDelete,
+    TickUndo(u64),
     ExpireUndo(u64),
+    ClearCommitFlash(u64),
     OpenContextMenu(i64),
     CloseContextMenu,
     MenuHintEnter(&'static str),
@@ -998,6 +1050,8 @@ pub struct KlipIced {
     type_scale: TypeScale,
     toast: Option<(u64, String)>,
     toast_seq: u64,
+    committed_row: Option<(u64, i64)>,
+    commit_flash_seq: u64,
     image_cache: HashMap<String, iced_image::Handle>,
     image_lru: VecDeque<String>,
     image_pending: HashSet<String>,
@@ -1080,6 +1134,8 @@ impl KlipIced {
             type_scale,
             toast: None,
             toast_seq: 0,
+            committed_row: None,
+            commit_flash_seq: 0,
             image_cache: HashMap::new(),
             image_lru: VecDeque::new(),
             image_pending: HashSet::new(),
@@ -1183,6 +1239,17 @@ impl KlipIced {
         let seq = self.toast_seq;
         self.toast = Some((seq, msg.into()));
         sleep_task(Duration::from_millis(TOAST_DURATION_MS), Message::ClearToast(seq))
+    }
+
+    /// Brief 0-FPS one-shot inline confirmation flash on the exact row acted upon (Locus of Attention).
+    fn trigger_commit_flash(&mut self, id: i64) -> Task<Message> {
+        self.commit_flash_seq = self.commit_flash_seq.wrapping_add(1);
+        let seq = self.commit_flash_seq;
+        self.committed_row = Some((seq, id));
+        sleep_task(
+            Duration::from_millis(COMMIT_FLASH_MS),
+            Message::ClearCommitFlash(seq),
+        )
     }
 
     fn request_image(&mut self, path: &str, max_dim: u32) -> Task<Message> {
@@ -1831,6 +1898,7 @@ impl KlipIced {
                     self.quicklook_item = None;
                     self.settings_open = false;
                     self.confirm_clear_until = None;
+                    self.committed_row = None;
                     self.arm_hover_guard(140);
                     self.settings = self.rt.settings.read().clone();
                     self.palette = Palette::for_theme(&self.settings.theme);
@@ -1874,6 +1942,7 @@ impl KlipIced {
                     self.quicklook_item = None;
                     self.settings_open = false;
                     self.confirm_clear_until = None;
+                    self.committed_row = None;
                     self.palette = Palette::for_theme(&self.settings.theme);
                     self.lang = i18n::resolve_lang(&self.settings.language);
                     self.type_scale = TypeScale::for_setting(&self.settings.font_size);
@@ -1919,7 +1988,12 @@ impl KlipIced {
                                 &self.session_pasted,
                             );
                         }
-                        Task::batch([list_task, self.scroll_selected_into_view()])
+                        let flash_task = if win32_overlay::is_visible() {
+                            self.trigger_commit_flash(id)
+                        } else {
+                            Task::none()
+                        };
+                        Task::batch([list_task, self.scroll_selected_into_view(), flash_task])
                     } else if uipi_blocked {
                         self.set_toast(self.lang.strings().toast_uipi_blocked)
                     } else {
@@ -2198,7 +2272,9 @@ impl KlipIced {
                         match win32_clipboard::write_clip_to_clipboard(&item, plain, None) {
                             Ok(()) => {
                                 let _ = self.rt.storage.touch_used(id);
-                                self.set_toast(self.lang.strings().toast_copied)
+                                let flash_task = self.trigger_commit_flash(id);
+                                let toast_task = self.set_toast(self.lang.strings().toast_copied);
+                                Task::batch([flash_task, toast_task])
                             }
                             Err(e) => self.set_toast(format!(
                                 "{}: {e}",
@@ -2230,7 +2306,12 @@ impl KlipIced {
                         } else {
                             s.toast_unpinned
                         });
-                        Task::batch([list_task, toast_task])
+                        let flash_task = if is_unpin_in_pinned {
+                            Task::none()
+                        } else {
+                            self.trigger_commit_flash(id)
+                        };
+                        Task::batch([list_task, toast_task, flash_task])
                     }
                     Err(e) => self.set_toast(format!(
                         "{}: {e}",
@@ -2253,15 +2334,19 @@ impl KlipIced {
                         }
                         self.undo_seq = self.undo_seq.wrapping_add(1);
                         let seq = self.undo_seq;
-                        self.pending_undo = Some(PendingUndo { seq, item: removed });
+                        self.pending_undo = Some(PendingUndo {
+                            seq,
+                            remaining_secs: UNDO_WINDOW_SECS as u8,
+                            item: removed,
+                        });
                         self.toast = None;
                         let list_task = self.refresh_list(None);
                         self.refresh_metrics();
-                        let expire_task = sleep_task(
-                            Duration::from_secs(UNDO_WINDOW_SECS),
-                            Message::ExpireUndo(seq),
+                        let tick_task = sleep_task(
+                            Duration::from_secs(1),
+                            Message::TickUndo(seq),
                         );
-                        Task::batch([list_task, expire_task])
+                        Task::batch([list_task, tick_task])
                     }
                     Ok(None) => Task::none(),
                     Err(e) => self.set_toast(format!(
@@ -2288,9 +2373,27 @@ impl KlipIced {
                     )),
                 }
             }
+            Message::TickUndo(seq) => {
+                if let Some(ref mut pending) = self.pending_undo {
+                    if pending.seq == seq {
+                        if let Some(next_secs) = tick_undo_remaining(pending.remaining_secs) {
+                            pending.remaining_secs = next_secs;
+                            return sleep_task(Duration::from_secs(1), Message::TickUndo(seq));
+                        }
+                        self.finalize_pending_undo();
+                    }
+                }
+                Task::none()
+            }
             Message::ExpireUndo(seq) => {
                 if self.pending_undo.as_ref().is_some_and(|u| u.seq == seq) {
                     self.finalize_pending_undo();
+                }
+                Task::none()
+            }
+            Message::ClearCommitFlash(seq) => {
+                if should_clear_commit_flash(self.committed_row, seq) {
+                    self.committed_row = None;
                 }
                 Task::none()
             }
@@ -2706,21 +2809,19 @@ impl KlipIced {
             return self.view_settings_modal();
         }
 
-        let mut shell_col = column![
+        // Zero-layout-shift shell: status/toast/undo share the fixed-height footer slot,
+        // keeping `view_clip_list` geometry 100% stable across all transient actions.
+        let shell_col = column![
             self.view_header(),
             self.view_filter_strip(),
             hairline(p),
             self.view_paused_banner(),
             self.view_clip_list(),
+            hairline(p),
+            self.view_footer(),
         ]
         .width(Length::Fill)
         .height(Length::Fill);
-
-        if let Some(status_bar) = self.view_status_banner() {
-            shell_col = shell_col.push(status_bar);
-        }
-
-        shell_col = shell_col.push(hairline(p)).push(self.view_footer());
 
         let main_shell = container(shell_col)
             .width(Length::Fill)
@@ -2937,7 +3038,7 @@ impl KlipIced {
         if self.keep_open {
             let chip = button(
                 row![
-                    icon(ui_icons::PIN_FILLED, 10.5, p.accent_text),
+                    icon(ui_icons::LAYERS, 10.5, p.accent_text),
                     ui_text(s.chip_keep_open)
                         .font(UI_FONT_SEMIBOLD)
                         .size(ts.micro)
@@ -2995,11 +3096,7 @@ impl KlipIced {
         let keep_open_row = button(
             row![
                 icon(
-                    if self.keep_open {
-                        ui_icons::PIN_FILLED
-                    } else {
-                        ui_icons::PIN
-                    },
+                    ui_icons::LAYERS,
                     13.5,
                     if self.keep_open {
                         p.accent_text
@@ -3170,7 +3267,7 @@ impl KlipIced {
                 .align_x(iced::alignment::Horizontal::Right)
                 .align_y(iced::alignment::Vertical::Top)
                 .style(move |_| container::Style {
-                    background: Some(Background::Color(Color::TRANSPARENT)),
+                    background: Some(Background::Color(p.scrim)),
                     ..Default::default()
                 }),
         )
@@ -3498,6 +3595,7 @@ impl KlipIced {
     fn view_clip_row<'a>(&'a self, idx: usize, item: &'a ClipItem) -> Element<'a, Message> {
         let p = self.palette;
         let is_selected = idx == self.selected_index;
+        let is_committed = self.committed_row.is_some_and(|(_, cid)| cid == item.id);
         let is_pasted = self.session_pasted.contains(&item.id);
         let is_next = !self.session_pasted.is_empty() && is_selected && !is_pasted;
         let s = self.lang.strings();
@@ -3786,7 +3884,7 @@ impl KlipIced {
             )
             .padding([7, 10])
             .width(Length::Fill)
-            .style(ui_theme::clip_card_style(p, is_selected)),
+            .style(ui_theme::clip_card_style(p, is_selected, is_committed)),
         )
         .on_enter(Message::HoverRow(idx))
         .on_move(move |_| Message::HoverRow(idx))
@@ -3794,74 +3892,180 @@ impl KlipIced {
         .into()
     }
 
-    /// Ultra-slim contextual footer: quiet shortcut hint + conditional update pill only.
+    /// Fixed-height unified footer slot (0px vertical layout shift):
+    /// Arbitrates Undo (with 1Hz decay) > Toast > Paste Session > Live Quasimode (`Shift`/`Ctrl`) > Paused > Default.
     fn view_footer(&self) -> Element<'_, Message> {
         let p = self.palette;
         let ts = self.type_scale;
         let s = self.lang.strings();
 
-        let hint_text = if self.settings.paused {
-            s.footer_paused
-        } else {
-            s.footer_shortcuts
-        };
+        let slot = resolve_footer_slot(
+            self.pending_undo.is_some(),
+            self.toast.is_some(),
+            !self.session_pasted.is_empty(),
+            self.settings.paused,
+            self.modifiers.shift(),
+            self.modifiers.control() || self.modifiers.command(),
+        );
 
-        let mut footer_row = row![
-            ui_text(hint_text)
-                .font(UI_FONT)
-                .size(ts.micro)
-                .line_height(ts.line_height)
-                .color(if self.settings.paused {
-                    p.amber
-                } else {
-                    p.text_muted
-                })
-                .wrapping(text::Wrapping::None)
-                .shaping(text::Shaping::Advanced),
-            horizontal_space(),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
-
-        match &self.update_state {
-            UpdateState::Available(rel) => {
-                let update_btn = button(
-                    row![
-                        icon(ui_icons::ARROW_UP, 11.5, Color::WHITE),
-                        ui_text(format!("v{}", rel.version))
-                            .font(UI_FONT_SEMIBOLD)
-                            .size(ts.micro)
-                            .line_height(ts.line_height)
-                            .color(Color::WHITE)
-                            .shaping(text::Shaping::Advanced),
-                    ]
-                    .spacing(4)
-                    .align_y(Alignment::Center),
-                )
-                .padding([3, 8])
-                .style(ui_theme::action_btn_style(p, true, false))
-                .on_press(Message::InstallUpdate);
-                footer_row = footer_row.push(update_btn);
+        let content: Element<'_, Message> = match slot {
+            FooterSlot::Undo => {
+                let secs = self
+                    .pending_undo
+                    .as_ref()
+                    .map(|u| u.remaining_secs)
+                    .unwrap_or(0);
+                let undo_label = format!("{} ({secs}s)", s.undo_btn);
+                row![
+                    ui_text(s.undo_deleted)
+                        .font(UI_FONT)
+                        .size(ts.micro)
+                        .line_height(ts.line_height)
+                        .color(p.text_primary)
+                        .wrapping(text::Wrapping::None)
+                        .shaping(text::Shaping::Advanced),
+                    horizontal_space(),
+                    button(
+                        row![
+                            icon(ui_icons::UNDO, 11.0, Color::WHITE),
+                            ui_text(undo_label)
+                                .font(UI_FONT_SEMIBOLD)
+                                .size(ts.micro)
+                                .line_height(ts.line_height)
+                                .color(Color::WHITE)
+                                .wrapping(text::Wrapping::None)
+                                .shaping(text::Shaping::Advanced),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([2, 8])
+                    .style(ui_theme::action_btn_style(p, true, false))
+                    .on_press(Message::UndoDelete),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into()
             }
-            UpdateState::Installing(_) => {
-                let busy_btn = button(
-                    ui_text(s.update_downloading)
+            FooterSlot::Toast => {
+                let msg = self
+                    .toast
+                    .as_ref()
+                    .map(|(_, m)| m.as_str())
+                    .unwrap_or("");
+                row![
+                    icon(ui_icons::CHECK, 11.5, p.success),
+                    ui_text(msg)
                         .font(UI_FONT_SEMIBOLD)
                         .size(ts.micro)
                         .line_height(ts.line_height)
-                        .color(p.accent_text)
+                        .color(p.text_primary)
+                        .wrapping(text::Wrapping::None)
                         .shaping(text::Shaping::Advanced),
-                )
-                .padding([3, 8])
-                .style(ui_theme::action_btn_style(p, false, false));
-                footer_row = footer_row.push(busy_btn);
+                    horizontal_space(),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center)
+                .into()
             }
-            UpdateState::Idle | UpdateState::Checking => {}
-        }
+            FooterSlot::PasteSession => {
+                let label = i18n::format_pasted_session(self.lang, self.session_pasted.len());
+                row![
+                    icon(ui_icons::CHECK, 11.5, p.success),
+                    ui_text(label)
+                        .font(UI_FONT)
+                        .size(ts.micro)
+                        .line_height(ts.line_height)
+                        .color(p.text_primary)
+                        .wrapping(text::Wrapping::None)
+                        .shaping(text::Shaping::Advanced),
+                    horizontal_space(),
+                    button(
+                        ui_text(s.session_reset_btn)
+                            .font(UI_FONT)
+                            .size(ts.micro)
+                            .line_height(ts.line_height)
+                            .color(p.text_secondary)
+                            .wrapping(text::Wrapping::None)
+                            .shaping(text::Shaping::Advanced),
+                    )
+                    .padding([2, 8])
+                    .style(ui_theme::action_btn_style(p, false, false))
+                    .on_press(Message::ClearPasteSession),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center)
+                .into()
+            }
+            FooterSlot::ShiftPlain
+            | FooterSlot::CtrlQuick
+            | FooterSlot::Paused
+            | FooterSlot::Default => {
+                let (hint_text, hint_color, hint_font) = match slot {
+                    FooterSlot::ShiftPlain => (s.footer_shift_plain, p.accent_text, UI_FONT_SEMIBOLD),
+                    FooterSlot::CtrlQuick => (s.footer_ctrl_quick, p.accent_text, UI_FONT_SEMIBOLD),
+                    FooterSlot::Paused => (s.footer_paused, p.amber, UI_FONT),
+                    _ => (s.footer_shortcuts, p.text_muted, UI_FONT),
+                };
 
-        container(footer_row)
-            .padding([6, 12])
+                let mut footer_row = row![
+                    ui_text(hint_text)
+                        .font(hint_font)
+                        .size(ts.micro)
+                        .line_height(ts.line_height)
+                        .color(hint_color)
+                        .wrapping(text::Wrapping::None)
+                        .shaping(text::Shaping::Advanced),
+                    horizontal_space(),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center);
+
+                match &self.update_state {
+                    UpdateState::Available(rel) => {
+                        let update_btn = button(
+                            row![
+                                icon(ui_icons::ARROW_UP, 11.5, Color::WHITE),
+                                ui_text(format!("v{}", rel.version))
+                                    .font(UI_FONT_SEMIBOLD)
+                                    .size(ts.micro)
+                                    .line_height(ts.line_height)
+                                    .color(Color::WHITE)
+                                    .shaping(text::Shaping::Advanced),
+                            ]
+                            .spacing(4)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding([2, 8])
+                        .style(ui_theme::action_btn_style(p, true, false))
+                        .on_press(Message::InstallUpdate);
+                        footer_row = footer_row.push(update_btn);
+                    }
+                    UpdateState::Installing(_) => {
+                        let busy_btn = button(
+                            ui_text(s.update_downloading)
+                                .font(UI_FONT_SEMIBOLD)
+                                .size(ts.micro)
+                                .line_height(ts.line_height)
+                                .color(p.accent_text)
+                                .shaping(text::Shaping::Advanced),
+                        )
+                        .padding([2, 8])
+                        .style(ui_theme::action_btn_style(p, false, false));
+                        footer_row = footer_row.push(busy_btn);
+                    }
+                    UpdateState::Idle | UpdateState::Checking => {}
+                }
+
+                footer_row.into()
+            }
+        };
+
+        container(content)
+            .padding([0, 12])
             .width(Length::Fill)
+            .height(Length::Fixed(FOOTER_HEIGHT))
+            .center_y(Length::Fixed(FOOTER_HEIGHT))
             .into()
     }
 
@@ -6218,5 +6422,57 @@ mod tests {
         drop(tx);
         handle.join().unwrap();
         assert_eq!(*order.lock(), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn footer_slot_priority_and_quasimode_transitions() {
+        // Undo always wins over Toast, PasteSession, modifiers, and Paused
+        assert_eq!(
+            resolve_footer_slot(true, true, true, true, true, true),
+            FooterSlot::Undo
+        );
+        // Toast wins over PasteSession and modifiers
+        assert_eq!(
+            resolve_footer_slot(false, true, true, true, true, true),
+            FooterSlot::Toast
+        );
+        // PasteSession wins over modifiers and Paused
+        assert_eq!(
+            resolve_footer_slot(false, false, true, true, true, true),
+            FooterSlot::PasteSession
+        );
+        // Live quasimodes: Shift wins over Ctrl, both surface even when Paused
+        assert_eq!(
+            resolve_footer_slot(false, false, false, true, true, true),
+            FooterSlot::ShiftPlain
+        );
+        assert_eq!(
+            resolve_footer_slot(false, false, false, true, false, true),
+            FooterSlot::CtrlQuick
+        );
+        // Releasing modifiers returns to Paused or Default cleanly
+        assert_eq!(
+            resolve_footer_slot(false, false, false, true, false, false),
+            FooterSlot::Paused
+        );
+        assert_eq!(
+            resolve_footer_slot(false, false, false, false, false, false),
+            FooterSlot::Default
+        );
+    }
+
+    #[test]
+    fn undo_decay_ticks_down_to_zero_and_stops() {
+        assert_eq!(tick_undo_remaining(5), Some(4));
+        assert_eq!(tick_undo_remaining(2), Some(1));
+        assert_eq!(tick_undo_remaining(1), None);
+        assert_eq!(tick_undo_remaining(0), None);
+    }
+
+    #[test]
+    fn commit_flash_seq_guard_ignores_stale_clears() {
+        assert!(!should_clear_commit_flash(None, 1));
+        assert!(!should_clear_commit_flash(Some((2, 42)), 1));
+        assert!(should_clear_commit_flash(Some((2, 42)), 2));
     }
 }

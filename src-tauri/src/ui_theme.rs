@@ -59,7 +59,7 @@ impl Palette {
             active_pill: Color::from_rgba8(15, 23, 42, 0.10),
             active_pill_bg: Color::from_rgba8(255, 255, 255, 0.98),
             border_hairline: Color::from_rgba8(15, 23, 42, 0.085),
-            border_outer: Color::from_rgba8(15, 23, 42, 0.13),
+            border_outer: Color::from_rgba8(15, 23, 42, 0.17),
             text_primary: Color::from_rgb8(18, 24, 38),
             text_secondary: Color::from_rgba8(18, 24, 38, 0.76),
             text_muted: Color::from_rgba8(18, 24, 38, 0.64),
@@ -95,10 +95,10 @@ impl Palette {
             active_pill: Color::from_rgba8(255, 255, 255, 0.14),
             active_pill_bg: Color::from_rgba8(255, 255, 255, 0.15),
             border_hairline: Color::from_rgba8(255, 255, 255, 0.085),
-            border_outer: Color::from_rgba8(255, 255, 255, 0.13),
+            border_outer: Color::from_rgba8(255, 255, 255, 0.18),
             text_primary: Color::from_rgb8(244, 247, 252),
-            text_secondary: Color::from_rgba8(244, 247, 252, 0.78),
-            text_muted: Color::from_rgba8(244, 247, 252, 0.65),
+            text_secondary: Color::from_rgba8(244, 247, 252, 0.83),
+            text_muted: Color::from_rgba8(244, 247, 252, 0.72),
             accent: Color::from_rgb8(29, 100, 216),
             accent_hover: Color::from_rgb8(42, 118, 236),
             accent_soft: Color::from_rgba8(59, 130, 246, 0.24),
@@ -206,24 +206,29 @@ pub fn search_box_style(p: Palette, focused: bool) -> impl Fn(&Theme) -> contain
     }
 }
 
-pub fn clip_card_style(p: Palette, selected: bool) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style {
-        background: Some(Background::Color(if selected {
-            p.selected
+pub fn clip_card_style(
+    p: Palette,
+    selected: bool,
+    committed: bool,
+) -> impl Fn(&Theme) -> container::Style {
+    move |_| {
+        let (bg, border_color, border_width) = if committed {
+            (p.success_soft, p.success, 1.0)
+        } else if selected {
+            (p.selected, p.selected_border, 1.0)
         } else {
-            Color::TRANSPARENT
-        })),
-        border: Border {
-            color: if selected {
-                p.selected_border
-            } else {
-                Color::TRANSPARENT
+            (Color::TRANSPARENT, Color::TRANSPARENT, 0.0)
+        };
+        container::Style {
+            background: Some(Background::Color(bg)),
+            border: Border {
+                color: border_color,
+                width: border_width,
+                radius: 8.0.into(),
             },
-            width: if selected { 1.0 } else { 0.0 },
-            radius: 8.0.into(),
-        },
-        text_color: Some(p.text_primary),
-        shadow: Shadow::default(),
+            text_color: Some(p.text_primary),
+            shadow: Shadow::default(),
+        }
     }
 }
 
@@ -799,12 +804,49 @@ mod tests {
         (hi + 0.05) / (lo + 0.05)
     }
 
+    fn apca_luminance(c: Color) -> f32 {
+        0.2126729 * c.r.powf(2.4) + 0.7151522 * c.g.powf(2.4) + 0.0721750 * c.b.powf(2.4)
+    }
+
+    fn apca_lc_abs(fg: Color, bg: Color) -> f32 {
+        let solid_fg = composite_over(fg, bg);
+        let mut txt_y = apca_luminance(solid_fg);
+        let mut bg_y = apca_luminance(bg);
+        let blk_thrs = 0.022;
+        let blk_clmp = 1.414;
+        if txt_y <= blk_thrs {
+            txt_y += (blk_thrs - txt_y).powf(blk_clmp);
+        }
+        if bg_y <= blk_thrs {
+            bg_y += (blk_thrs - bg_y).powf(blk_clmp);
+        }
+        if (bg_y - txt_y).abs() < 0.0005 {
+            return 0.0;
+        }
+        if bg_y > txt_y {
+            let sapc = (bg_y.powf(0.56) - txt_y.powf(0.57)) * 1.14;
+            if sapc < 0.1 {
+                0.0
+            } else {
+                (sapc - 0.027) * 100.0
+            }
+        } else {
+            let sapc = (bg_y.powf(0.65) - txt_y.powf(0.62)) * 1.14;
+            if sapc > -0.1 {
+                0.0
+            } else {
+                ((sapc + 0.027) * 100.0).abs()
+            }
+        }
+    }
+
     #[test]
     fn dark_and_light_palettes_meet_wcag_aa_text_contrast() {
         for (name, p) in [("dark", Palette::dark()), ("light", Palette::light())] {
             let base = Color { a: 1.0, ..p.shell_bg };
             let card_surface = composite_over(p.card_bg, base);
             let selected_bg = composite_over(p.selected, base);
+            let committed_bg = composite_over(p.success_soft, base);
 
             let primary_base = contrast_ratio(p.text_primary, base);
             let primary_card = contrast_ratio(p.text_primary, card_surface);
@@ -817,6 +859,9 @@ mod tests {
             let sel_border_ratio = contrast_ratio(p.selected_border, base);
             let danger_base = contrast_ratio(p.danger, base);
             let amber_base = contrast_ratio(p.amber, base);
+            let primary_committed = contrast_ratio(p.text_primary, committed_bg);
+            let muted_committed = contrast_ratio(p.text_muted, committed_bg);
+            let success_border_ratio = contrast_ratio(p.success, base);
 
             assert!(
                 primary_base >= 7.0,
@@ -862,6 +907,23 @@ mod tests {
                 amber_base >= 3.0,
                 "{name}: amber icon contrast {amber_base:.2} < 3.0"
             );
+            assert!(
+                primary_committed >= 7.0,
+                "{name}: text_primary on success_soft contrast {primary_committed:.2} < 7.0"
+            );
+            assert!(
+                muted_committed >= 4.5,
+                "{name}: text_muted on success_soft contrast {muted_committed:.2} < 4.5"
+            );
+            assert!(
+                success_border_ratio >= 3.0,
+                "{name}: success border WCAG 1.4.11 non-text contrast {success_border_ratio:.2} < 3.0"
+            );
+            let muted_apca = apca_lc_abs(p.text_muted, base);
+            assert!(
+                muted_apca >= 60.0,
+                "{name}: text_muted APCA |Lc| {muted_apca:.1} < 60.0"
+            );
         }
     }
 
@@ -906,16 +968,13 @@ mod tests {
                 0.0,
                 "{name}: token_pill_style must not set non-zero shadow"
             );
-            assert_eq!(
-                clip_card_style(p, false)(&theme).shadow.color.a,
-                0.0,
-                "{name}: clip_card_style(false) must not set non-zero shadow"
-            );
-            assert_eq!(
-                clip_card_style(p, true)(&theme).shadow.color.a,
-                0.0,
-                "{name}: clip_card_style(true) must not set non-zero shadow"
-            );
+            for (selected, committed) in [(false, false), (true, false), (false, true), (true, true)] {
+                assert_eq!(
+                    clip_card_style(p, selected, committed)(&theme).shadow.color.a,
+                    0.0,
+                    "{name}: clip_card_style({selected}, {committed}) must not set non-zero shadow"
+                );
+            }
             for status in [
                 button::Status::Active,
                 button::Status::Hovered,
