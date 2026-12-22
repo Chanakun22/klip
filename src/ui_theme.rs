@@ -69,7 +69,7 @@ impl Palette {
             accent_text: Color::from_rgb8(23, 82, 188),
             danger: Color::from_rgb8(210, 24, 36),
             danger_soft: Color::from_rgba8(210, 24, 36, 0.11),
-            amber: Color::from_rgb8(180, 92, 0),
+            amber: Color::from_rgb8(154, 72, 0),
             amber_soft: Color::from_rgba8(245, 158, 11, 0.14),
             success: Color::from_rgb8(17, 105, 50),
             success_soft: Color::from_rgba8(22, 163, 74, 0.13),
@@ -182,7 +182,7 @@ pub fn sheet_style(p: Palette) -> impl Fn(&Theme) -> container::Style {
         border: Border {
             color: p.border_outer,
             width: 1.0,
-            radius: 11.0.into(),
+            radius: 12.0.into(),
         },
         text_color: Some(p.text_primary),
         shadow: Shadow::default(),
@@ -199,7 +199,7 @@ pub fn search_box_style(p: Palette, focused: bool) -> impl Fn(&Theme) -> contain
                 p.border_hairline
             },
             width: 1.0,
-            radius: 10.0.into(),
+            radius: 8.0.into(),
         },
         text_color: Some(p.text_primary),
         shadow: Shadow::default(),
@@ -254,7 +254,7 @@ pub fn field_input_style(p: Palette) -> impl Fn(&Theme, text_input::Status) -> t
             border: Border {
                 color: border_col,
                 width: 1.0,
-                radius: 7.0.into(),
+                radius: 8.0.into(),
             },
             icon: p.text_muted,
             placeholder: p.text_muted,
@@ -275,7 +275,7 @@ pub fn icon_btn_style(
                 background: Some(Background::Color(Color::TRANSPARENT)),
                 text_color: p.text_muted,
                 border: Border {
-                    radius: 7.0.into(),
+                    radius: 6.0.into(),
                     ..Default::default()
                 },
                 shadow: Shadow::default(),
@@ -296,7 +296,7 @@ pub fn icon_btn_style(
             background: Some(Background::Color(bg)),
             text_color: if active { p.accent_text } else { p.text_secondary },
             border: Border {
-                radius: 7.0.into(),
+                radius: 6.0.into(),
                 ..Default::default()
             },
             shadow: Shadow::default(),
@@ -308,9 +308,9 @@ pub fn segmented_track_style(p: Palette) -> impl Fn(&Theme) -> container::Style 
     move |_| container::Style {
         background: Some(Background::Color(p.elevated)),
         border: Border {
-            color: p.border_hairline,
-            width: 1.0,
-            radius: 9.0.into(),
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 8.0.into(),
         },
         text_color: Some(p.text_primary),
         shadow: Shadow::default(),
@@ -321,11 +321,20 @@ pub fn grouped_section_style(p: Palette) -> impl Fn(&Theme) -> container::Style 
     move |_| container::Style {
         background: Some(Background::Color(p.section_bg)),
         border: Border {
-            color: p.border_hairline,
-            width: 1.0,
-            radius: 10.0.into(),
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 8.0.into(),
         },
         text_color: Some(p.text_primary),
+        shadow: Shadow::default(),
+    }
+}
+
+pub fn pinned_divider_style(p: Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(p.border_hairline)),
+        border: Border::default(),
+        text_color: None,
         shadow: Shadow::default(),
     }
 }
@@ -334,8 +343,8 @@ pub fn token_pill_style(p: Palette) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(p.elevated)),
         border: Border {
-            color: p.border_hairline,
-            width: 1.0,
+            color: Color::TRANSPARENT,
+            width: 0.0,
             radius: 6.0.into(),
         },
         text_color: Some(p.text_primary),
@@ -407,12 +416,8 @@ pub fn filter_tab_style(
                 p.text_secondary
             },
             border: Border {
-                color: if selected {
-                    Color::TRANSPARENT
-                } else {
-                    p.border_hairline
-                },
-                width: if selected { 0.0 } else { 1.0 },
+                color: Color::TRANSPARENT,
+                width: 0.0,
                 radius: 8.0.into(),
             },
             shadow: Shadow::default(),
@@ -438,8 +443,8 @@ pub fn pause_pill_btn_style(
             background: Some(Background::Color(bg)),
             text_color: if paused { p.amber } else { p.text_secondary },
             border: Border {
-                color: if paused { p.amber } else { p.border_hairline },
-                width: 1.0,
+                color: if paused { p.amber } else { Color::TRANSPARENT },
+                width: if paused { 1.0 } else { 0.0 },
                 radius: 8.0.into(),
             },
             shadow: Shadow::default(),
@@ -462,7 +467,7 @@ pub fn keycap_badge_style(p: Palette) -> impl Fn(&Theme) -> container::Style {
         border: Border {
             color: p.border_hairline,
             width: 1.0,
-            radius: 5.0.into(),
+            radius: 6.0.into(),
         },
         text_color: Some(p.text_muted),
         shadow: Shadow::default(),
@@ -520,54 +525,8 @@ pub fn nav_tab_btn_style(
     }
 }
 
-pub fn kind_tile_colors(p: Palette, kind: ClipKind) -> (Color, Color) {
-    if p.dark {
-        match kind {
-            ClipKind::Code => (
-                Color::from_rgba8(167, 139, 250, 0.16),
-                Color::from_rgb8(196, 181, 253),
-            ),
-            ClipKind::Link => (
-                Color::from_rgba8(59, 130, 246, 0.18),
-                Color::from_rgb8(125, 185, 255),
-            ),
-            ClipKind::File => (
-                Color::from_rgba8(251, 191, 36, 0.16),
-                Color::from_rgb8(252, 211, 77),
-            ),
-            ClipKind::Image => (
-                Color::from_rgba8(52, 211, 153, 0.16),
-                Color::from_rgb8(110, 231, 183),
-            ),
-            _ => (
-                Color::from_rgba8(59, 130, 246, 0.18),
-                Color::from_rgb8(125, 185, 255),
-            ),
-        }
-    } else {
-        match kind {
-            ClipKind::Code => (
-                Color::from_rgba8(124, 58, 237, 0.11),
-                Color::from_rgb8(109, 40, 217),
-            ),
-            ClipKind::Link => (
-                Color::from_rgba8(29, 100, 216, 0.11),
-                Color::from_rgb8(29, 100, 216),
-            ),
-            ClipKind::File => (
-                Color::from_rgba8(217, 119, 6, 0.12),
-                Color::from_rgb8(180, 83, 9),
-            ),
-            ClipKind::Image => (
-                Color::from_rgba8(5, 150, 105, 0.11),
-                Color::from_rgb8(4, 120, 87),
-            ),
-            _ => (
-                Color::from_rgba8(29, 100, 216, 0.11),
-                Color::from_rgb8(29, 100, 216),
-            ),
-        }
-    }
+pub fn kind_tile_colors(p: Palette, _kind: ClipKind) -> (Color, Color) {
+    (p.pill_bg, p.text_secondary)
 }
 
 pub fn menu_item_style(
@@ -605,31 +564,23 @@ pub fn secondary_filter_pick_style(
 ) -> impl Fn(&Theme, pick_list::Status) -> pick_list::Style {
     move |_, status| pick_list::Style {
         text_color: if active {
-            Color::WHITE
+            p.accent_text
         } else {
             p.text_secondary
         },
         placeholder_color: p.text_secondary,
-        handle_color: if active { Color::WHITE } else { p.text_muted },
+        handle_color: if active { p.accent_text } else { p.text_muted },
         background: Background::Color(if active {
-            if matches!(status, pick_list::Status::Hovered) {
-                p.accent_hover
-            } else {
-                p.accent
-            }
+            p.accent_soft
         } else if matches!(status, pick_list::Status::Hovered) {
             p.hover
         } else {
             p.pill_bg
         }),
         border: Border {
-            color: if active {
-                Color::TRANSPARENT
-            } else {
-                p.border_hairline
-            },
-            width: if active { 0.0 } else { 1.0 },
-            radius: 14.0.into(),
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 8.0.into(),
         },
     }
 }
@@ -647,7 +598,7 @@ pub fn action_btn_style(
                 border: Border {
                     color: p.border_hairline,
                     width: 1.0,
-                    radius: 7.0.into(),
+                    radius: 8.0.into(),
                 },
                 shadow: Shadow::default(),
             };
@@ -680,7 +631,7 @@ pub fn action_btn_style(
             border: Border {
                 color: border_col,
                 width: if primary { 0.0 } else { 1.0 },
-                radius: 7.0.into(),
+                radius: 8.0.into(),
             },
             shadow: Shadow::default(),
         }
@@ -718,7 +669,7 @@ pub fn pick_list_style(p: Palette) -> impl Fn(&Theme, pick_list::Status) -> pick
         border: Border {
             color: p.border_hairline,
             width: 1.0,
-            radius: 7.0.into(),
+            radius: 8.0.into(),
         },
     }
 }
@@ -904,8 +855,8 @@ mod tests {
                 "{name}: danger contrast {danger_base:.2} < 4.5"
             );
             assert!(
-                amber_base >= 3.0,
-                "{name}: amber icon contrast {amber_base:.2} < 3.0"
+                amber_base >= 4.5,
+                "{name}: amber text contrast {amber_base:.2} < 4.5"
             );
             assert!(
                 primary_committed >= 7.0,
@@ -962,6 +913,11 @@ mod tests {
                 grouped_section_style(p)(&theme).shadow.color.a,
                 0.0,
                 "{name}: grouped_section_style must not set non-zero shadow"
+            );
+            assert_eq!(
+                pinned_divider_style(p)(&theme).shadow.color.a,
+                0.0,
+                "{name}: pinned_divider_style must not set non-zero shadow"
             );
             assert_eq!(
                 token_pill_style(p)(&theme).shadow.color.a,

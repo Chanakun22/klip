@@ -364,7 +364,7 @@ pub const TH: Strings = Strings {
 
     quicklook_loading_image: "กำลังโหลดรูปภาพ...",
     quicklook_paste_now: "วางทันที",
-    quicklook_plain: "Plain",
+    quicklook_plain: "ข้อความล้วน",
     quicklook_copy: "คัดลอก",
     quicklook_json: "JSON",
     quicklook_strip_utm: "ล้าง UTM",
@@ -435,12 +435,12 @@ pub const TH: Strings = Strings {
     font_large: "ใหญ่",
 
     theme_system: "ตามระบบ Windows",
-    theme_light: "สว่าง (Daylight)",
-    theme_dark: "มืด (Carbon)",
+    theme_light: "สว่าง",
+    theme_dark: "มืด",
 
-    pos_fixed: "ล็อกตำแหน่ง (Fixed)",
-    pos_free: "เคลื่อนย้ายอิสระ (Free)",
-    pos_cursor: "ใกล้เมาส์ (Cursor)",
+    pos_fixed: "ล็อกมุมจอ",
+    pos_free: "เคลื่อนย้ายอิสระ",
+    pos_cursor: "ใกล้เมาส์",
     tip_keep_open: "ปักหมุดเปิดหน้าต่างค้าง",
     tip_unpin_window: "ยกเลิกปักหมุดหน้าต่าง",
     tip_pause: "พักการจับคลิปบอร์ด",

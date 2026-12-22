@@ -41,6 +41,12 @@ use crate::{
 const MAX_IMAGE_CACHE: usize = 64;
 const ROW_HEIGHT: f32 = 52.0;
 const ROW_LIST_SPACING: f32 = 2.0;
+/// Height of the quiet hairline divider container between pinned and unpinned items.
+/// With `ROW_LIST_SPACING` (2px) above and below inside `column(rows)`, the visible gap
+/// between the bottom of the last pinned row and top of the first unpinned row is 15px
+/// (7px air + 1px hairline + 7px air).
+const PINNED_DIVIDER_HEIGHT: f32 = 11.0;
+const PINNED_DIVIDER_EXTRA_Y: f32 = PINNED_DIVIDER_HEIGHT + ROW_LIST_SPACING;
 const ROW_RIGHT_SLOT_WIDTH: f32 = 56.0;
 /// Available horizontal width (px) for the single-line title inside the 384px overlay:
 /// 384 - 2 (shell border) - 16 (list L/R pad 8+8) - 20 (card L/R pad 10+10) - 2 (card border)
@@ -2815,7 +2821,6 @@ impl KlipIced {
             self.view_header(),
             self.view_filter_strip(),
             hairline(p),
-            self.view_paused_banner(),
             self.view_clip_list(),
             hairline(p),
             self.view_footer(),
@@ -3165,6 +3170,7 @@ impl KlipIced {
                 ui_text("Ctrl+,")
                     .font(MONO_FONT)
                     .size(ts.micro)
+                    .line_height(ts.line_height)
                     .color(p.text_muted),
             ]
             .spacing(8)
@@ -3272,44 +3278,6 @@ impl KlipIced {
                 }),
         )
         .on_press(Message::CloseOverflowMenu)
-        .into()
-    }
-
-    fn view_paused_banner(&self) -> Element<'_, Message> {
-        if !self.settings.paused {
-            return container(vertical_space().height(0)).into();
-        }
-        let p = self.palette;
-        let ts = self.type_scale;
-        let s = self.lang.strings();
-        container(
-            row![
-                ui_text(s.paused_banner)
-                    .font(UI_FONT)
-                    .size(ts.caption)
-                    .line_height(ts.line_height)
-                    .color(p.amber)
-                    .shaping(text::Shaping::Advanced),
-                horizontal_space(),
-                button(
-                    ui_text(s.resume_capture_btn)
-                        .font(UI_FONT)
-                        .size(ts.micro)
-                        .line_height(ts.line_height)
-                        .shaping(text::Shaping::Advanced)
-                )
-                .padding([3, 9])
-                .style(ui_theme::action_btn_style(p, false, false))
-                .on_press(Message::TogglePause),
-            ]
-            .align_y(Alignment::Center),
-        )
-        .padding([5, 10])
-        .width(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(p.amber_soft)),
-            ..Default::default()
-        })
         .into()
     }
 
@@ -3561,12 +3529,17 @@ impl KlipIced {
                 .into();
         }
 
-        let rows: Vec<Element<'_, Message>> = self
-            .items
-            .iter()
-            .enumerate()
-            .map(|(idx, item)| self.view_clip_row(idx, item))
-            .collect();
+        let split = (self.active_filter != FilterId::Pinned)
+            .then(|| pinned_split_index(&self.items))
+            .flatten();
+        let mut rows: Vec<Element<'_, Message>> =
+            Vec::with_capacity(self.items.len() + usize::from(split.is_some()));
+        for (idx, item) in self.items.iter().enumerate() {
+            if split == Some(idx) {
+                rows.push(view_pinned_divider(self.palette));
+            }
+            rows.push(self.view_clip_row(idx, item));
+        }
 
         scrollable(
             column(rows)
@@ -4598,17 +4571,6 @@ impl KlipIced {
         let s = lang.strings();
 
         let header = row![
-            button(
-                ui_text(s.settings_back)
-                    .font(UI_FONT)
-                    .size(ts.label)
-                    .line_height(ts.line_height)
-                    .color(p.accent_text)
-                    .shaping(text::Shaping::Advanced),
-            )
-            .padding([4, 8])
-            .style(ui_theme::icon_btn_style(p, false, false))
-            .on_press(Message::CloseTopOverlay),
             ui_text(s.settings_title)
                 .font(UI_FONT_SEMIBOLD)
                 .size(ts.heading)
@@ -4702,7 +4664,6 @@ impl KlipIced {
                     p,
                     ts,
                 ),
-                hairline(p),
                 setting_toggle_row(
                     s.setting_autostart_title,
                     s.setting_autostart_hint,
@@ -4711,7 +4672,6 @@ impl KlipIced {
                     p,
                     ts,
                 ),
-                hairline(p),
                 setting_toggle_row(
                     s.setting_win_v_title,
                     s.setting_win_v_hint,
@@ -4720,7 +4680,6 @@ impl KlipIced {
                     p,
                     ts,
                 ),
-                hairline(p),
                 setting_toggle_row(
                     s.setting_plain_default_title,
                     s.setting_plain_default_hint,
@@ -4729,7 +4688,6 @@ impl KlipIced {
                     p,
                     ts,
                 ),
-                hairline(p),
                 setting_toggle_row(
                     s.setting_keep_open_after_paste_title,
                     s.setting_keep_open_after_paste_hint,
@@ -4739,7 +4697,7 @@ impl KlipIced {
                     ts,
                 ),
             ]
-            .spacing(8),
+            .spacing(10),
             p,
             ts,
         );
@@ -4786,7 +4744,6 @@ impl KlipIced {
                     p,
                     ts,
                 ),
-                hairline(p),
                 setting_row_widget(
                     s.setting_font_size_title,
                     s.setting_font_size_hint,
@@ -4803,7 +4760,6 @@ impl KlipIced {
                     p,
                     ts,
                 ),
-                hairline(p),
                 setting_row_widget(
                     s.setting_theme_title,
                     s.setting_theme_hint,
@@ -4820,7 +4776,6 @@ impl KlipIced {
                     p,
                     ts,
                 ),
-                hairline(p),
                 setting_row_widget(
                     s.setting_pos_mode_title,
                     s.setting_pos_mode_hint,
@@ -4837,9 +4792,7 @@ impl KlipIced {
                     p,
                     ts,
                 ),
-                hairline(p),
                 pos_extra,
-                hairline(p),
                 setting_toggle_row(
                     s.setting_taskbar_title,
                     s.setting_taskbar_hint,
@@ -4849,7 +4802,7 @@ impl KlipIced {
                     ts,
                 ),
             ]
-            .spacing(8),
+            .spacing(10),
             p,
             ts,
         );
@@ -4882,7 +4835,6 @@ impl KlipIced {
                     p,
                     ts,
                 ),
-                hairline(p),
                 setting_row_widget(
                     s.setting_max_history_title,
                     s.setting_max_history_hint,
@@ -4896,7 +4848,6 @@ impl KlipIced {
                     p,
                     ts,
                 ),
-                hairline(p),
                 column![
                     ui_text(s.setting_excluded_title)
                         .font(UI_FONT)
@@ -5011,7 +4962,6 @@ impl KlipIced {
                     p,
                     ts,
                 ),
-                hairline(p),
                 row![
                     ui_text(stats_summary)
                         .font(UI_FONT)
@@ -5027,7 +4977,7 @@ impl KlipIced {
                 ]
                 .align_y(Alignment::Center),
             ]
-            .spacing(8),
+            .spacing(10),
             p,
             ts,
         );
@@ -5630,13 +5580,46 @@ pub fn compute_next_unpasted_index(
     }
 }
 
+/// Returns the index where pinned items end and unpinned items begin, ONLY when
+/// both groups are non-empty (so the boundary is never rendered for all-pinned or all-unpinned lists).
+fn pinned_split_index(items: &[ClipItem]) -> Option<usize> {
+    let split = items.iter().take_while(|c| c.pinned).count();
+    if split > 0 && split < items.len() {
+        Some(split)
+    } else {
+        None
+    }
+}
+
+/// Renders a quiet 1px hairline divider aligned with row content padding.
+fn view_pinned_divider<'a>(p: Palette) -> Element<'a, Message> {
+    let rule = container(vertical_space().height(0))
+        .width(Length::Fill)
+        .height(Length::Fixed(1.0))
+        .style(ui_theme::pinned_divider_style(p));
+    container(rule)
+        .padding(Padding {
+            top: 5.0,
+            right: 10.0,
+            bottom: 5.0,
+            left: 10.0,
+        })
+        .width(Length::Fill)
+        .height(Length::Fixed(PINNED_DIVIDER_HEIGHT))
+        .into()
+}
+
 fn compute_scroll_offset(items: &[ClipItem], selected_index: usize, ts: TypeScale) -> f32 {
     if items.is_empty() || selected_index == 0 {
         return 0.0;
     }
     let idx = selected_index.min(items.len() - 1);
     let pitch = ts.row_height + ROW_LIST_SPACING;
-    let acc = 2.0_f32 + (idx as f32) * pitch; // 2px top list padding
+    let divider_extra = match pinned_split_index(items) {
+        Some(split) if idx >= split => PINNED_DIVIDER_EXTRA_Y,
+        _ => 0.0,
+    };
+    let acc = 2.0_f32 + (idx as f32) * pitch + divider_extra; // 2px top list padding
     (acc - 160.0).max(0.0)
 }
 
@@ -6108,6 +6091,41 @@ mod tests {
         // Large scale must increase accumulated scroll offset proportionally
         let ts_large = TypeScale::for_setting("large");
         assert!(compute_scroll_offset(&items, 8, ts_large) > y8);
+
+        // Mixed pinned + unpinned items: exact divider offset jump at split index
+        assert_eq!(pinned_split_index(&items), None);
+        let mut all_pinned = items.clone();
+        for item in &mut all_pinned {
+            item.pinned = true;
+        }
+        assert_eq!(pinned_split_index(&all_pinned), None);
+        assert!(
+            (compute_scroll_offset(&all_pinned, 8, ts) - y8).abs() < 1e-3,
+            "all-pinned list must not add divider height"
+        );
+
+        let mut mixed = items.clone();
+        for item in mixed.iter_mut().take(4) {
+            item.pinned = true;
+        }
+        assert_eq!(pinned_split_index(&mixed), Some(4));
+        let y3_unpinned = compute_scroll_offset(&items, 3, ts);
+        let y3_mixed = compute_scroll_offset(&mixed, 3, ts);
+        assert!(
+            (y3_mixed - y3_unpinned).abs() < 1e-3,
+            "rows before split must not shift"
+        );
+        let y4_unpinned = compute_scroll_offset(&items, 4, ts);
+        let y4_mixed = compute_scroll_offset(&mixed, 4, ts);
+        assert!(
+            (y4_mixed - y4_unpinned - PINNED_DIVIDER_EXTRA_Y).abs() < 1e-3,
+            "first unpinned row must shift by exactly PINNED_DIVIDER_EXTRA_Y"
+        );
+        let y8_mixed = compute_scroll_offset(&mixed, 8, ts);
+        assert!(
+            (y8_mixed - y4_mixed - 4.0 * (ts.row_height + ROW_LIST_SPACING)).abs() < 1e-3,
+            "rows after split must keep uniform pitch without drift"
+        );
     }
 
     #[test]
