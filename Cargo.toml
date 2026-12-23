@@ -1,6 +1,6 @@
 [package]
 name = "klip"
-version = "2.3.2"
+version = "2.3.3"
 description = "High-speed Windows 10/11 Clipboard Manager (Native Rust, iced 0.13, windows 0.58, Zero WebView2)"
 authors = ["Klip"]
 edition = "2021"

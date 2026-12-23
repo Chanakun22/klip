@@ -5,6 +5,12 @@ All notable changes to **Klip** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.3] - 2026-12-23
+
+### Changed
+- **Header-Surface Window Dragging**: Removed the grip-only icon from inside the search bar and enabled dragging from empty surface space across the header and filter strip (`mouse_area` with `Grab` cursor) while keeping all interactive controls (`search_input`, `⋯`, `×`, tabs, dropdown, and status chips) clickable on the first press.
+- **Position-Mode Drag Gating**: Allowed header dragging only in `cursor` (Near Mouse) and `free` (Free Move) modes via `is_header_draggable`, keeping `fixed` mode locked to its anchor. Dragging in `cursor` mode is ephemeral for the current open session and does not overwrite `saved_window_pos` (`should_persist_drag_pos`).
+
 ## [2.3.2] - 2026-12-22
 
 ### Added
