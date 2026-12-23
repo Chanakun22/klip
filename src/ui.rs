@@ -687,6 +687,20 @@ pub fn should_demote_after_paste(stay_open: bool, was_active: bool) -> bool {
     stay_open && was_active
 }
 
+/// Returns `true` when the user may drag Klip by the header surface.
+/// Enabled only in `"cursor"` (Near Mouse) and `"free"` (Free Move) modes;
+/// `"fixed"` (and unknown values) keep the window locked to its anchor.
+pub fn is_header_draggable(window_position_mode: &str) -> bool {
+    matches!(window_position_mode, "cursor" | "free")
+}
+
+/// Returns `true` when a completed window drag should persist `saved_window_pos`.
+/// Only `"free"` mode persists dragged coordinates; `"cursor"` dragging is ephemeral
+/// for the current open session, and `"fixed"` never persists dragged positions.
+pub fn should_persist_drag_pos(window_position_mode: &str) -> bool {
+    window_position_mode == "free"
+}
+
 /// Pure policy deciding when ephemeral `session_pasted` badges should clear:
 /// - immediately on a genuine external clipboard copy (`external_copy_occurred`)
 /// - or after `PASTE_SESSION_IDLE_TTL_SECS` of inactivity while the overlay is hidden.
@@ -1773,7 +1787,7 @@ impl KlipIced {
             win32_overlay::set_window_moved_callback(Arc::new(move |x, y| {
                 let snapshot = {
                     let mut s = rt_move.settings.write();
-                    if s.window_position_mode != "free" {
+                    if !should_persist_drag_pos(&s.window_position_mode) {
                         return;
                     }
                     s.saved_window_pos = Some((x, y));
@@ -2523,6 +2537,9 @@ impl KlipIced {
                 self.set_toast(msg)
             }
             Message::StartDrag => {
+                if !is_header_draggable(&self.settings.window_position_mode) {
+                    return Task::none();
+                }
                 if let Some(id) = self.window_id {
                     if self.hwnd != 0 {
                         win32_overlay::promote_to_active(HWND(self.hwnd as *mut _));
@@ -2856,7 +2873,7 @@ impl KlipIced {
         let p = self.palette;
         let ts = self.type_scale;
         let s = self.lang.strings();
-        let is_free = self.settings.window_position_mode == "free";
+        let draggable = is_header_draggable(&self.settings.window_position_mode);
 
         let search_input = text_input(s.search_placeholder, &self.query)
             .id(self.search_input_id.clone())
@@ -2867,20 +2884,14 @@ impl KlipIced {
             .width(Length::Fill)
             .style(ui_theme::search_input_style(p));
 
-        let mut search_row = row![].spacing(7).align_y(Alignment::Center);
-        if is_free {
-            search_row = search_row.push(
-                mouse_area(icon(ui_icons::GRIP, 13.0, p.text_muted))
-                    .on_press(Message::StartDrag),
-            );
-        }
-        search_row = search_row
-            .push(icon(ui_icons::SEARCH, 14.5, p.text_muted))
-            .push(
-                container(mouse_area(search_input).on_press(Message::ActivateSearch))
-                    .width(Length::Fill)
-                    .clip(true),
-            );
+        let mut search_row = row![
+            icon(ui_icons::SEARCH, 14.5, p.text_muted),
+            container(mouse_area(search_input).on_press(Message::ActivateSearch))
+                .width(Length::Fill)
+                .clip(true),
+        ]
+        .spacing(7)
+        .align_y(Alignment::Center);
 
         if !self.query.is_empty() {
             search_row = search_row.push(
@@ -2927,7 +2938,7 @@ impl KlipIced {
             ts,
         );
 
-        container(
+        let header = container(
             row![search_box, overflow_btn, close_btn]
                 .spacing(4)
                 .align_y(Alignment::Center),
@@ -2938,8 +2949,16 @@ impl KlipIced {
             bottom: 6.0,
             left: 10.0,
         })
-        .width(Length::Fill)
-        .into()
+        .width(Length::Fill);
+
+        if draggable {
+            mouse_area(header)
+                .on_press(Message::StartDrag)
+                .interaction(iced::mouse::Interaction::Grab)
+                .into()
+        } else {
+            header.into()
+        }
     }
 
     /// Compact filter strip: History | Pinned segmented tabs, type filter picker,
@@ -3080,15 +3099,23 @@ impl KlipIced {
             strip = strip.push(chip);
         }
 
-        container(strip)
+        let filter_strip = container(strip)
             .padding(Padding {
                 top: 0.0,
                 right: 10.0,
                 bottom: 6.0,
                 left: 10.0,
             })
-            .width(Length::Fill)
-            .into()
+            .width(Length::Fill);
+
+        if is_header_draggable(&self.settings.window_position_mode) {
+            mouse_area(filter_strip)
+                .on_press(Message::StartDrag)
+                .interaction(iced::mouse::Interaction::Grab)
+                .into()
+        } else {
+            filter_strip.into()
+        }
     }
 
     /// Top-right overflow menu grouping low-frequency window controls (Keep Open, Pause, Settings, Updates).

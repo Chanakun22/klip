@@ -1,7 +1,8 @@
 use klip_lib::model::{AppSettings, ClipItem, ClipKind, NewClip, SearchQuery};
 use klip_lib::storage::{Storage, UNPINNED_TTL_MS};
 use klip_lib::ui::{
-    compute_next_unpasted_index, should_demote_after_paste, should_stay_open_after_paste,
+    compute_next_unpasted_index, is_header_draggable, should_demote_after_paste,
+    should_persist_drag_pos, should_stay_open_after_paste,
 };
 use klip_lib::win32_overlay::should_dismiss_on_foreground_change;
 use klip_lib::{clamp_pos_to_work_area, compute_anchor_pos};
@@ -955,4 +956,20 @@ fn deterministic_overlay_and_paste_session_fsm() {
             }
         }
     }
+}
+
+#[test]
+fn header_drag_mode_gating_and_persistence_policy() {
+    // Only "cursor" (Near Mouse) and "free" (Free Move) allow header dragging.
+    assert!(is_header_draggable("cursor"));
+    assert!(is_header_draggable("free"));
+    assert!(!is_header_draggable("fixed"));
+    assert!(!is_header_draggable(""));
+    assert!(!is_header_draggable("unknown"));
+
+    // Only "free" persists dragged coordinates; "cursor" dragging is ephemeral.
+    assert!(should_persist_drag_pos("free"));
+    assert!(!should_persist_drag_pos("cursor"));
+    assert!(!should_persist_drag_pos("fixed"));
+    assert!(!should_persist_drag_pos("unknown"));
 }
